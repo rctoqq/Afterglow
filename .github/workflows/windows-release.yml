@@ -1,0 +1,40 @@
+name: Build private Windows test installer
+on:
+  workflow_dispatch:
+    inputs:
+      publisher:
+        description: Legal rights holder or publisher name
+        required: true
+        type: string
+      update_url:
+        description: Official HTTPS release page (optional)
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    env:
+      PUBLISHER: ${{ inputs.publisher }}
+      UPDATE_URL: ${{ inputs.update_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build unsigned test installer
+        shell: powershell
+        run: |
+          & .\build\Build-Release.ps1 -Publisher $env:PUBLISHER -UpdateUrl $env:UPDATE_URL -AllowUnsigned
+      - name: Test installation on clean runner
+        shell: powershell
+        run: .\build\Test-Installer.ps1
+      - name: Upload test installer only
+        uses: actions/upload-artifact@v4
+        with:
+          name: Afterglow-unsigned-test-installer
+          path: |
+            release/Afterglow-Setup.exe
+            release/SHA256.txt
+          if-no-files-found: error
