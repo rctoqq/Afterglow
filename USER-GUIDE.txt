@@ -1,0 +1,68 @@
+AFTERGLOW DESKTOP 2.1.7 — USER GUIDE
+
+1. Run the official Afterglow-Setup.exe. Windows 10/11 and .NET Framework 4.8 or later required.
+2. Launch Afterglow from Start. Your existing local settings and lyrics are retained.
+3. Start playback in the Windows Spotify app. You can use Spotify Free.
+4. Open Settings in Afterglow and click Preview on desktop. This
+   shows your desktop and plays a 12-second sample, even without Spotify.
+   Show lyrics on the desktop keeps the overlay on for timed lyrics.
+   Keep Afterglow running while listening.
+
+DESKTOP OPTIONS
+- Fast word pop: one word at a time, with a short fade and upward motion.
+- Word crossfade: one word at a time fading in and out.
+- Full line crossfade: the current line fades in and out.
+- Random trail: timed words appear in random spots with a short line from
+  the previous word. Its full-screen background is opaque and uses blurred
+  album art. Previous word fade has Current (the original timing) and Slow
+  (1.2 seconds).
+- Transition speed, album-derived glass tint, and center/lower-center placement
+  for the other modes.
+
+The desktop shows moving blurred album art and a small glass card with the
+song name and cover. There are no playback controls in the desktop scene.
+
+The default click-through overlay appears on your primary monitor when
+the desktop is active. Random trail uses an opaque background even in the
+overlay, so it may cover desktop icons visually. Behind-icons mode is optional because Windows
+Explorer's wallpaper layer can vary across versions. The settings and
+version dialogs report the active mode. Your wallpaper remains in place.
+
+Album art is read from Spotify's Windows media session first. The fallback
+searches Deezer and MusicBrainz/Cover Art Archive using the track, artist or
+album as needed. Artwork matches require the correct artist and album when
+the album is known. This helps with punctuation, alternate editions and some
+missing thumbnails, but catalogs do not have every release. For a missing
+cover, right-click the album card and choose an image. It is saved per album.
+
+Lyrics lookup sends title and artist to LRCLIB. Actual word timestamps take
+priority. Line-only timestamps are used to estimate word timing. Untimed
+lyrics remain available in the player. Existing imports are read from the
+same local Lyrics folder used by earlier builds.
+
+Playback and desktop attachment depend on Windows media and Explorer versions. No compiler is required for end users.
+
+DESKTOP SYNC
+Find Lyrics sync in Settings > Lyrics & sync. New settings default to
+180 ms earlier. Move the slider right when words are late or left when early.
+It applies to both the main player and the desktop. Word timing can still be
+approximate when the lyric provider supplies only line timestamps.
+Parenthesized and square-bracketed asides are hidden on the desktop.
+
+DESKTOP TRACK CARD
+Hover over the album cover or title to reveal Previous, Play/Pause, Next,
+and the seek bar inside the glass card. Spotify must expose the relevant
+playback command through the Windows media session. Drag the cover or
+title to move the card. Afterglow remembers the position.
+
+WHAT'S NEW
+- Hide lyrics in the header for a cover-only main view. Show lyrics restores
+  the main lyric panel. The playback dock stays visible in cover-only mode.
+  The desktop setting is independent.
+- Random trail avoids visible words, including the ones still fading.
+- Scroll the complete lyrics with the wheel or scrollbar. Select Follow to
+  return to the current line. Clicking a lyric still seeks to it.
+- Settings > Appearance offers six LED effects, including Snake chase,
+  plus album colors, cycling Spectrum, presets and a custom hex color.
+  Set animation speed and brightness independently.
+- Settings > Updates opens the official release page if configured. Download the official signed installer and verify its publisher before installing.

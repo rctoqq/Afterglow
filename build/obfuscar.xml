@@ -1,0 +1,13 @@
+<Obfuscator>
+ <Var name="InPath" value="." />
+ <Var name="OutPath" value="." />
+ <Var name="KeepPublicApi" value="true" />
+ <Var name="HidePrivateApi" value="true" />
+ <Var name="HideStrings" value="false" />
+ <Var name="RenameProperties" value="false" />
+ <Var name="RenameEvents" value="false" />
+ <Var name="SkipGenerated" value="true" />
+ <Module file="Afterglow.exe">
+  <SkipType name="^(?!Lyrics$).*" skipMethods="true" skipFields="true" skipProperties="true" skipEvents="true" />
+ </Module>
+</Obfuscator>

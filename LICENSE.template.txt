@@ -1,0 +1,8 @@
+AFTERGLOW DESKTOP — PROPRIETARY SOFTWARE LICENSE (draft for publisher review)
+Copyright (c) 2026 @OWNER@. All rights reserved.
+
+Permission is granted to install and use an authorized copy of Afterglow for personal use. No ownership is transferred. Except as expressly permitted by applicable law or written permission from the rights holder, you may not redistribute, sell, sublicense, modify, or reverse engineer the proprietary portions of the software, or misrepresent its origin. These restrictions do not override mandatory statutory rights or third-party licenses.
+
+The software is provided as is, without warranties to the extent permitted by applicable law. Nothing in this license limits rights or liability that cannot lawfully be excluded.
+
+Third-party trademarks, lyrics, artwork and services remain the property of their respective rights holders. This license grants no rights to third-party content. Afterglow is independent and not endorsed by Spotify or other catalog providers.
