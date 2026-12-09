@@ -1,4 +1,4 @@
-# Afterglow Desktop 2.1.7 — PRIVATE release engineering package
+# Afterglow Desktop 2.1.21 — PRIVATE release engineering package
 
 **Not an installer. Do not publish this ZIP or repository.** It contains the editable source and build tools. The intended public output is `release/Afterglow-Setup.exe` and `release/SHA256.txt` only. The installer is not included because this package was prepared in Linux, without a Windows WPF runtime, compiler, Inno Setup or publisher signing certificate. The Windows build and runtime tests have not been executed.
 
@@ -27,14 +27,14 @@ For an authenticated public build, use a valid code-signing certificate accessib
 
 Replace all examples with real values. The script signs the obfuscated executable before packaging and then signs the installer, with SHA-256 and timestamping. It verifies both signatures. Cloud/hardware-backed signing products may require their own provider configuration. The signing step is prepared, not performed here. `-AllowUnsigned` is only for internal testing. The installer refuses systems without .NET Framework 4.8; it does not download a compiler.
 
-Build stages: generate publisher metadata and license → compile all five original C# modules with embedded XAML and icon → smoke test → Obfuscar 2.2.50 → smoke test → optional Authenticode signature → Inno Setup → optional installer signature → checksum. The private CI additionally tests silent installation, absence of source files, installed app smoke mode and uninstallation. Do not distribute `build-output` (contains unobfuscated EXE, generated code and possible mapping file).
+Build stages: generate publisher metadata and license → compile all seven C# modules with embedded XAML and icon → smoke test → Obfuscar 2.2.50 → smoke test → optional Authenticode signature → Inno Setup → optional installer signature → checksum. The private CI additionally tests silent installation, absence of source files, installed app smoke mode and uninstallation. Do not distribute `build-output` (contains unobfuscated EXE, generated code and possible mapping file).
 
 ## Design decisions and compatibility
 
-- Kept version 2.1.7, original WPF XAML, icons, media/desktop modules, local data directory `%LOCALAPPDATA%\Afterglow`, and existing settings names. Installer writes binaries into `%LOCALAPPDATA%\Programs\Afterglow`; it does not delete saved lyrics or settings on uninstall.
+- Kept version 2.1.21, original WPF XAML, icons, media/desktop modules, local data directory `%LOCALAPPDATA%\Afterglow`, and existing settings names. Installer writes binaries into `%LOCALAPPDATA%\Programs\Afterglow`; it does not delete saved lyrics or settings on uninstall.
 - Embedded the original loose XAML as a manifest resource, not BAML. It can still be extracted from the executable. Loading semantics remain similar to the original; no markup redesign was attempted.
 - Obfuscation is deliberately limited to the pure lyrics parser initially. Other application types, public settings fields/properties, generated code and strings remain intact to minimize WPF, dynamic/WinRT, serialization and native interop risk. This is modest protection, not comprehensive anti-reverse-engineering. Stronger profiles require further regression testing.
-- Replaced the personal ChatGPT download link with a user-initiated Updates button that opens the publisher-configured HTTPS release page. No automatic downloads, executions, fabricated server or embedded credentials. The page is not configured unless supplied by the owner. For future releases, increment all version metadata and publish signed installers on that page; automatic signed manifest-based updates would be a separate feature.
+- Added a user-initiated Updates button that opens the publisher-configured HTTPS release page. No automatic downloads, executions, fabricated server or embedded credentials. The page is not configured unless supplied by the owner. For future releases, increment all version metadata and publish signed installers on that page; automatic signed manifest-based updates would be a separate feature.
 - Added publisher metadata, copyright in the version/diagnostics dialog and draft proprietary license. Legal ownership of AI-assisted code, brand availability and content/service permissions need independent verification. No legal registration is performed.
 - No original Spotify/media controls or artwork/lyrics service endpoints were removed. The catalog user agent no longer identifies the development site. If a provider requires contact information, set the official release URL or update the user agent appropriately before publishing.
 

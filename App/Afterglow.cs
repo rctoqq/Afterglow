@@ -11,6 +11,7 @@ using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Markup;
@@ -24,15 +25,18 @@ using System.Xml;
 internal sealed class Afterglow
 {
     private readonly Window window;
+    private readonly DiscordPresence discord=new DiscordPresence();
     private readonly MediaBridge media = new MediaBridge();
     private readonly Catalog catalog = new Catalog();
-    private readonly DispatcherTimer frameTimer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(16) };
+    private readonly DispatcherTimer frameTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval=TimeSpan.FromMilliseconds(16) };
     private readonly DispatcherTimer readTimer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(360) };
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Afterglow");
     private readonly Dictionary<string,BitmapImage> covers = new Dictionary<string,BitmapImage>();
     private readonly Dictionary<string,string> lyricCache = new Dictionary<string,string>();
-    private readonly List<TextBlock> renderedWords = new List<TextBlock>();
+    private readonly List<TextBlock[]> lyricRows = new List<TextBlock[]>();
+    private readonly PlaybackClock playbackClock = new PlaybackClock();
+    private readonly PlaybackScrubber scrubber;
     private readonly Color dim = Color.FromRgb(203,176,194);
     private readonly Color white = Color.FromRgb(255,245,250);
     private Color accent = Color.FromRgb(224,145,200);
@@ -40,26 +44,24 @@ internal sealed class Afterglow
     private DesktopOptions options;
     private DesktopLyrics desktop;
     private List<LyricLine> lyrics = new List<LyricLine>();
+    private readonly List<TextBlock> lineViews=new List<TextBlock>();
+    private readonly Dictionary<int,TextBlock> gapNotes=new Dictionary<int,TextBlock>();
+    private int gapIndex=-1;
     private string[] desktopLines = new string[0];
     private string[][] desktopWords = new string[0][];
-    private bool reading, closed, busy, scrubbing, full, dockVisible=true, following=true, waitingArt;
+    private bool reading, closed, busy, full, dockVisible=true, following=true, waitingArt;
     private int activeLine=-2, activeWord=-1, lastFaded=-1, failures;
     private string key="", artKey="", artStatus="Waiting", lookupStatus="Waiting", mediaError="", notice="";
-    private double playbackClockRate=1;
-    private double readingAt, lastInput, noticeUntil, ignorePositionUntil, retryArtAt, retryLyricsAt, desktopPreviewUntil;
+    private double lastInput, noticeUntil, retryArtAt, retryLyricsAt, desktopPreviewUntil;
     private bool loadedArt, closing;
+    private double? pendingSeek;
+    private bool desktopRenderAttached;
+    private static readonly string[] desktopSample={"Lyrics","on","your","desktop"};
+    private TimeSpan lastDesktopRender=TimeSpan.MinValue;
     private WindowState oldWindowState;
     private T UI<T>(string name) where T:class { return (T)window.FindName(name); }
     private double Now { get { return clock.Elapsed.TotalSeconds; } }
-    private double Position
-    {
-        get
-        {
-            if (frame==null) return 0;
-            double position=frame.Position+(frame.Playing?(Now-readingAt)*playbackClockRate:0);
-            return Math.Max(0,frame.Duration>0?Math.Min(frame.Duration,position):position);
-        }
-    }
+    private double Position { get { return playbackClock.Position(frame,Now); } }
 
     [STAThread]
     private static int Main(string[] args)
@@ -102,18 +104,27 @@ internal sealed class Afterglow
         if (options==null) options=new DesktopOptions();
         options.Speed=Math.Max(60,Math.Min(480,options.Speed));
         options.SyncLeadMs=Math.Max(-1500,Math.Min(1500,options.SyncLeadMs));
+        options.MainLyricLeadMs=Math.Max(-2500,Math.Min(2500,options.MainLyricLeadMs));
+        options.RandomTrailLeadMs=Math.Max(-2500,Math.Min(2500,options.RandomTrailLeadMs));
         options.LedEdgeIntensity=Math.Max(0,Math.Min(100,options.LedEdgeIntensity));
         options.LedStyle=Math.Max(0,Math.Min(DesktopLyrics.LedStyles.Length-1,options.LedStyle));
         options.LedPalette=Math.Max(0,Math.Min(DesktopLyrics.LedPalettes.Length-1,options.LedPalette));
         options.LedMotionSpeed=Math.Max(0,Math.Min(100,options.LedMotionSpeed));
         options.Tint=Math.Max(0,Math.Min(46,options.Tint));
-        options.Style=Math.Max(0,Math.Min(3,options.Style));
-        window.Title="Afterglow 2.1.7";
-        UI<Button>("Diagnostics").Content="v2.1.7";
+        options.Style=Math.Max(0,Math.Min(4,options.Style));
+        int colorLimit=Fisheye.ColorNames.Length-1;
+        options.FisheyeHighlight=Math.Max(0,Math.Min(colorLimit,options.FisheyeHighlight));
+        options.FisheyeCenter=Math.Max(0,Math.Min(colorLimit,options.FisheyeCenter));
+        options.FisheyeNeighbors=Math.Max(0,Math.Min(colorLimit,options.FisheyeNeighbors));
+        options.LyricsSize=Math.Max(60,Math.Min(160,options.LyricsSize));
+        options.CoverSize=Math.Max(28,Math.Min(144,options.CoverSize));
+        if(options.TrackOffsets==null) options.TrackOffsets=new Dictionary<string,int>();
+        window.Title="Afterglow 2.1.21";
+        UI<Button>("Diagnostics").Content="v2.1.21";
         UI<Button>("Diagnostics").Click+=delegate
         {
             MessageBox.Show(window,"Connection: "+(mediaError.Length>0?mediaError:"OK")+"\nArtwork: "+artStatus+
-                "\nLyrics: "+lookupStatus+"\nDesktop: "+(desktop==null?"Off":desktop.Mode)+"\n\n"+ReleaseInfo.Copyright+"\nProprietary software. Independent of Spotify.","Afterglow 2.1.7");
+                "\nLyrics: "+lookupStatus+"\nDesktop: "+(desktop==null?"Off":desktop.Mode)+"\n\n"+ReleaseInfo.Copyright+"\nProprietary software. Independent of Spotify.","Afterglow 2.1.21");
         };
         UI<Button>("DesktopSettings").Click+=delegate { Settings(); };
         UI<Button>("Fullscreen").Click+=delegate { Fullscreen(); };
@@ -132,7 +143,12 @@ internal sealed class Afterglow
         chooser.Click+=delegate { ImportCover(); };
         coverMenu.Items.Add(chooser);
         UI<Border>("CoverGlass").ContextMenu=coverMenu;
-        UI<Button>("Follow").Click+=delegate { following=true; Center(); };
+        UI<Button>("Follow").Click+=delegate
+        {
+            following=true;
+            UI<Button>("Follow").Visibility=Visibility.Collapsed;
+            Center();
+        };
         var lyricScroll=UI<ScrollViewer>("LyricScroll");
         lyricScroll.PreviewMouseWheel+=delegate { StopFollowing(); };
         lyricScroll.PreviewTouchDown+=delegate { StopFollowing(); };
@@ -144,25 +160,13 @@ internal sealed class Afterglow
         lyricScroll.AddHandler(System.Windows.Controls.Primitives.ScrollBar.ScrollEvent,
             new System.Windows.Controls.Primitives.ScrollEventHandler(delegate { StopFollowing(); }),true);
         var slider=UI<Slider>("Progress");
-        slider.AddHandler(UIElement.PreviewMouseDownEvent,new MouseButtonEventHandler(delegate(object sender,MouseButtonEventArgs e)
-        { if (e.ChangedButton==MouseButton.Left && slider.IsEnabled) scrubbing=true; }),true);
-        slider.AddHandler(UIElement.PreviewMouseUpEvent,new MouseButtonEventHandler(async delegate(object sender,MouseButtonEventArgs e)
-        {
-            if (e.ChangedButton!=MouseButton.Left || !scrubbing) return;
-            scrubbing=false;
-            if (frame!=null) await Command("seek",slider.Value*frame.Duration);
-        }),true);
-        slider.LostMouseCapture+=delegate { scrubbing=false; };
-        slider.KeyUp+=async delegate(object sender,KeyEventArgs e)
-        {
-            if (frame!=null && new[]{Key.Left,Key.Right,Key.Up,Key.Down,Key.Home,Key.End,Key.PageUp,Key.PageDown}.Contains(e.Key))
-                await Command("seek",slider.Value*frame.Duration);
-        };
+        scrubber=new PlaybackScrubber(slider,()=>frame==null?0:frame.Duration,target=>Command("seek",target));
         window.PreviewMouseMove+=delegate { Wake(); };
         window.PreviewKeyDown+=async delegate(object sender,KeyEventArgs e)
         {
             Wake();
-            if (e.IsRepeat || Keyboard.Modifiers!=ModifierKeys.None || slider.IsKeyboardFocusWithin) return;
+            if (e.IsRepeat || Keyboard.Modifiers!=ModifierKeys.None || slider.IsKeyboardFocusWithin ||
+                e.OriginalSource is Hyperlink) return;
             if(e.Key==Key.F || (e.Key==Key.Escape && full)) { Fullscreen(); e.Handled=true; }
             else if(e.Key==Key.Space && !(e.OriginalSource is System.Windows.Controls.Primitives.ButtonBase))
                 { e.Handled=true; await Command("play",0); }
@@ -184,7 +188,9 @@ internal sealed class Afterglow
         window.Closed+=delegate
         {
             closed=true; frameTimer.Stop(); readTimer.Stop();
+            SetDesktopFrameUpdates(false);
             if(desktop!=null) desktop.Dispose();
+            discord.Dispose();
             catalog.Dispose();
         };
         SetLyrics("", "Start a song in the Spotify desktop app.");
@@ -199,8 +205,8 @@ internal sealed class Afterglow
         UI<StackPanel>("CoverCaption").Visibility=hide?Visibility.Collapsed:Visibility.Visible;
         Grid.SetColumnSpan(UI<Border>("CoverGlass"),hide?3:1);
         UI<Button>("ToggleMainLyrics").Content=hide?"Show lyrics":"Hide lyrics";
-        if(!hide && lyrics.Count>0) { activeLine=-2; activeWord=-1; lastFaded=-1; following=true; }
         Wake();
+        if(!hide && following) window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(Center));
     }
     private void SetDock(bool visible)
     {
@@ -220,23 +226,11 @@ internal sealed class Afterglow
         {
             var next=await media.Read();
             if(closed) return;
-            double nextRate=1;
-            if(next!=null && frame!=null && next.Title==frame.Title && next.Artist==frame.Artist && next.Album==frame.Album)
-            {
-                double predicted=Position;
-                if(Now<ignorePositionUntil || !next.HasPosition) next.Position=predicted;
-                else if(frame.Playing && next.Playing)
-                {
-                    double error=next.Position-predicted;
-                    if(Math.Abs(error)<.55)
-                    {
-                        next.Position=predicted;
-                        nextRate=1+Math.Max(-.12,Math.Min(.12,error*.35));
-                    }
-                    else if(desktop!=null) desktop.ResetTrail();
-                }
-            }
-            frame=next; playbackClockRate=nextRate; readingAt=Now; failures=0; mediaError="";
+            bool sameTrack=next!=null && frame!=null && next.Title==frame.Title &&
+                next.Artist==frame.Artist && next.Album==frame.Album;
+            if(playbackClock.Update(frame,next,sameTrack,Now) && desktop!=null) desktop.ResetTrail();
+            frame=next; failures=0; mediaError="";
+            discord.Update(options.DiscordApplicationId,frame);
             var nextKey=next==null || next.Title.Length==0 ? "" : TrackKey(next.Title,next.Artist,next.Album);
             if(nextKey!=key) TrackChanged(next,nextKey);
             if(frame!=null && key!="" && !loadedArt && !waitingArt && Now>=retryArtAt)
@@ -253,7 +247,7 @@ internal sealed class Afterglow
         catch(Exception ex)
         {
             mediaError=ex.GetBaseException().Message;
-            if(++failures>=3) { media.Reset(); failures=0; }
+            if(++failures>=3) { media.Reset(); failures=0; discord.Update(options.DiscordApplicationId,null); }
             UI<TextBlock>("Connection").Text="Reconnecting to Spotify";
             foreach(string id in new[]{"PlayPause","Previous","Next"}) UI<Button>(id).IsEnabled=false;
             UI<Slider>("Progress").IsEnabled=false;
@@ -262,6 +256,8 @@ internal sealed class Afterglow
     }
     private void TrackChanged(MediaFrame item,string id)
     {
+        scrubber.Cancel();
+        pendingSeek=null;
         key=id; loadedArt=false; waitingArt=false; retryArtAt=0; retryLyricsAt=0; artStatus="Waiting"; lookupStatus="Waiting";
         artKey=item==null?"":Catalog.Edition(item.Album)+"|"+Catalog.Normalize(Catalog.Lead(item.Artist));
         if(item!=null && item.Album.Length==0) artKey=key;
@@ -435,14 +431,21 @@ internal sealed class Afterglow
             for(int j=0;j<line.Words.Count;j++)
                 desktopWords[i][j]=WithoutAsides(line.Words[j].Text,ref depth).Trim();
         }
-        activeLine=-2; activeWord=-1; lastFaded=-1; following=true; renderedWords.Clear();
+        if(desktop!=null) desktop.ResetTrail();
+        activeLine=-2; activeWord=-1; lastFaded=-1; following=true; lyricRows.Clear();
         UI<Button>("Follow").Visibility=Visibility.Collapsed;
+        lineViews.Clear();
+        gapNotes.Clear();
+        gapIndex=-1;
         UI<StackPanel>("LyricStack").Children.Clear();
         UI<ScrollViewer>("LyricScroll").ScrollToTop();
         UI<TextBlock>("LyricStatus").Text=lyrics.Count==0?status:lyrics[0].At<0?"Untimed lyrics":
-            lyrics.Any(x=>!x.Exact)?"Estimated word timing":"Word-synced lyrics";
+            lyrics.All(x=>x.Instrumental)?"Instrumental":lyrics.Any(x=>!x.Instrumental && !x.Exact)?"Estimated word timing":"Word-synced lyrics";
         if(lyrics.Count==0)
-            UI<StackPanel>("LyricStack").Children.Add(new TextBlock { Text=status,Foreground=new SolidColorBrush(dim),FontSize=23,TextWrapping=TextWrapping.Wrap });
+            UI<StackPanel>("LyricStack").Children.Add(string.IsNullOrEmpty(key)
+                ? new TextBlock { Text=status,Foreground=new SolidColorBrush(dim),FontSize=23,TextWrapping=TextWrapping.Wrap }
+                : CreateLyricNote());
+        else BuildLyricRows();
     }
     private static string WithoutAsides(string text,ref int depth)
     {
@@ -458,60 +461,145 @@ internal sealed class Afterglow
     private void Render()
     {
         if(closing) return;
-        if(!options.HideMainLyrics && !scrubbing && Now-lastInput>3.6 && !UI<Border>("PlayerDock").IsKeyboardFocusWithin) SetDock(false);
+        if(!options.HideMainLyrics && !scrubber.Dragging && Now-lastInput>3.6 && !UI<Border>("PlayerDock").IsKeyboardFocusWithin) SetDock(false);
         if(notice.Length>0 && Now>=noticeUntil) { notice=""; UI<TextBlock>("Notice").Text=""; }
         double position=Position;
+        double progressPosition=pendingSeek??position;
         double duration=frame==null?0:frame.Duration;
-        if(!scrubbing) UI<Slider>("Progress").Value=duration>0?position/duration:0;
-        UI<TextBlock>("Elapsed").Text=duration>0?Time(scrubbing?UI<Slider>("Progress").Value*duration:position):"--:--";
-        UI<TextBlock>("Duration").Text=duration>0?Time(duration):"--:--";
-        if(lyrics.Count==0 || options.HideMainLyrics) { RenderDesktop(position); return; }
-        double lyricPosition=frame!=null && frame.Playing?position+options.SyncLeadMs/1000.0:position;
+        var slider=UI<Slider>("Progress");
+        if(!scrubber.Dragging) slider.Value=duration>0?progressPosition/duration:0;
+        ShowTime("Elapsed",duration>0?Time(scrubber.Dragging?slider.Value*duration:progressPosition):"--:--");
+        ShowTime("Duration",duration>0?Time(duration):"--:--");
+        if(desktop!=null)
+        {
+            desktop.UpdatePlayback(frame,progressPosition,busy);
+            if(!desktopRenderAttached) RenderDesktop(position);
+        }
+        if(options.HideMainLyrics) return;
+        if(lyrics.Count==0) return;
+        double lyricPosition=position+MainLyricLead;
         bool timed=lyrics[0].At>=0;
         int line=timed && frame!=null?LastBefore(lyrics.Count,i=>lyrics[i].At,lyricPosition):-1;
         if(line!=activeLine) ShowLines(line,timed);
         int word=-1;
         if(line>=0 && lyricPosition<lyrics[line].End)
             word=LastBefore(lyrics[line].Words.Count,i=>lyrics[line].Words[i].At,lyricPosition);
+        bool gap=timed && IsInstrumentalGap(lyricPosition,line,word);
+        int insertAt=line<0?0:lyricPosition<lyrics[line].End?line:line+1;
+        if(line>=0 && lyrics[line].Instrumental) insertAt=line;
+        int nextGap=gap && gapNotes.ContainsKey(insertAt)?insertAt:-1;
+        if(gapIndex!=nextGap)
+        {
+            gapIndex=nextGap;
+            if(following) window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(delegate { if(following) Center(); }));
+        }
         if(word!=activeWord)
         {
-            if(lastFaded>=0 && lastFaded<renderedWords.Count) renderedWords[lastFaded].Effect=null;
-            if(activeWord>=0 && activeWord<renderedWords.Count) Glow(renderedWords[activeWord],false,accent);
+            var row=lyricRows[line];
+            if(lastFaded>=0) row[lastFaded].Effect=null;
+            if(activeWord>=0) Glow(row[activeWord],false,accent);
             lastFaded=activeWord;
             activeWord=word;
-            if(word>=0 && word<renderedWords.Count) Glow(renderedWords[word],true,accent);
+            if(word>=0) Glow(row[word],true,accent);
         }
-        RenderDesktop(position);
+    }
+    private static TextBlock CreateLyricNote()
+    {
+        return new TextBlock { Text=Lyrics.MusicNote,FontFamily=new FontFamily("Segoe UI Symbol"),
+            FontSize=40,Foreground=Brushes.White,Margin=new Thickness(0,0,0,12) };
+    }
+
+    private bool IsInstrumentalGap(double position,int line,int word)
+    {
+        if(frame==null || !frame.Playing) return false;
+        if(lyrics.Count==0 || lyrics[0].At<0) return true;
+        if(line>=0 && lyrics[line].Instrumental) return true;
+        if(word>=0) return false;
+        // Avoid a note flash between almost adjacent vocal cues.
+        if(line>=0 && position<lyrics[line].End && lyrics[line].Words.Count>0)
+            return lyrics[line].Words[0].At-position>=.30;
+        return line+1==lyrics.Count || lyrics[line+1].At-position>=.30;
+    }
+    private double MainLyricLead { get { return LyricLead+options.MainLyricLeadMs/1000.0; } }
+    private double LyricLead { get { return options.SyncLeadMs/1000.0; } }
+    private void ShowTime(string name,string value)
+    {
+        var label=UI<TextBlock>(name);
+        if(label.Text!=value) label.Text=value;
+    }
+    private void SetDesktopFrameUpdates(bool enabled)
+    {
+        if(desktopRenderAttached==enabled) return;
+        desktopRenderAttached=enabled;
+        lastDesktopRender=TimeSpan.MinValue;
+        if(enabled) CompositionTarget.Rendering+=RenderDesktopFrame;
+        else CompositionTarget.Rendering-=RenderDesktopFrame;
+    }
+    private void RenderDesktopFrame(object sender,EventArgs e)
+    {
+        if(closing || desktop==null || !desktop.CanRenderLyrics) return;
+        var frameTime=((RenderingEventArgs)e).RenderingTime;
+        if(frameTime==lastDesktopRender) return;
+        double lead=lastDesktopRender==TimeSpan.MinValue?0:
+            Math.Max(0,Math.Min(.018,(frameTime-lastDesktopRender).TotalSeconds*.5));
+        lastDesktopRender=frameTime;
+        try { RenderDesktop(Position+lead); }
+        catch(Exception ex) { mediaError=ex.Message; }
     }
     private void RenderDesktop(double position)
     {
-        if(desktop==null) return;
-        desktop.UpdatePlayback(frame,position,busy);
         if(Now<desktopPreviewUntil)
         {
-            var sample=new[]{"Lyrics","on","your","desktop"};
-            int slot=(int)((12-(desktopPreviewUntil-Now))/.70)%sample.Length;
-            desktop.ShowText(options.Style==2?"Lyrics on your desktop":sample[Math.Max(0,slot)],"preview:"+(options.Style==2?0:slot));
+            desktop.ShowInstrumental(false);
+            int slot=(int)((12-(desktopPreviewUntil-Now))/.70)%desktopSample.Length;
+            if(options.Style==4)
+            {
+                desktop.Lens.Display("One line fades behind",desktopSample,slot,"The next line comes into view",options.Speed);
+                return;
+            }
+            desktop.ShowText(options.Style==2?"Lyrics on your desktop":desktopSample[Math.Max(0,slot)],-2,options.Style==2?0:slot);
             return;
         }
         string text=null;
         int line=-1,word=-1;
+        double desktopPosition=position+LyricLead;
+        if(options.Style==3)
+        {
+            int adjustment;
+            options.TrackOffsets.TryGetValue(key,out adjustment);
+            desktopPosition+=(options.RandomTrailLeadMs+(double)adjustment)/1000.0;
+        }
         if(frame!=null && frame.Playing && lyrics.Count>0 && lyrics[0].At>=0)
         {
-            double desktopPosition=position+options.SyncLeadMs/1000.0;
             line=LastBefore(lyrics.Count,i=>lyrics[i].At,desktopPosition);
-            if(line>=0 && desktopPosition<lyrics[line].End)
+            if(line>=0 && !lyrics[line].Instrumental && desktopPosition<lyrics[line].End)
             {
+                word=LastBefore(lyrics[line].Words.Count,i=>lyrics[line].Words[i].At,desktopPosition);
                 if(options.Style==2) text=desktopLines[line];
-                else
-                {
-                    word=LastBefore(lyrics[line].Words.Count,i=>lyrics[line].Words[i].At,desktopPosition);
-                    if(word>=0) text=desktopWords[line][word];
-                }
+                else if(word>=0) text=desktopWords[line][word];
             }
         }
+        bool note=IsInstrumentalGap(desktopPosition,line,word) && string.IsNullOrWhiteSpace(text);
+        if(options.Style==4)
+        {
+            if(frame==null || !frame.Playing) { desktop.Lens.Hide(); return; }
+            bool vocal=line>=0 && !lyrics[line].Instrumental && desktopLines[line].Length>0 && desktopPosition<lyrics[line].End;
+            int before=vocal || (line>=0 && lyrics[line].Instrumental)?line-1:line;
+            string above=NearbyLyric(before,-1);
+            string below=NearbyLyric(line+1,1);
+            desktop.Lens.Display(above,vocal?desktopWords[line]:null,word,below,options.Speed);
+            return;
+        }
+        desktop.ShowInstrumental(note);
         if(string.IsNullOrWhiteSpace(text)) text=null;
-        desktop.ShowText(text,text==null?null:key+":"+line+":"+(options.Style==2?0:word));
+        desktop.ShowText(text,text==null?-1:line,text==null || options.Style==2?-1:word);
+    }
+    private string NearbyLyric(int index,int step)
+    {
+        if(lyrics.Count==0 || lyrics[0].At<0) return "";
+        for(int i=index;i>=0 && i<lyrics.Count;i+=step)
+            if(!lyrics[i].Instrumental && desktopLines[i].Length>0) return desktopLines[i];
+        return "";
     }
     private static int LastBefore(int count,Func<int,double> at,double now)
     {
@@ -529,57 +617,96 @@ internal sealed class Afterglow
         following=false;
         UI<Button>("Follow").Visibility=Visibility.Visible;
     }
-    private void ShowLines(int index,bool timed)
+    private void BuildLyricRows()
     {
         var stack=UI<StackPanel>("LyricStack");
-        if(stack.Children.Count!=lyrics.Count)
+        var wordStyle=new Style(typeof(Hyperlink));
+        wordStyle.Setters.Add(new Setter(Hyperlink.TextDecorationsProperty,null));
+        wordStyle.Setters.Add(new Setter(FrameworkContentElement.CursorProperty,Cursors.Hand));
+        var focus=new Trigger { Property=ContentElement.IsKeyboardFocusedProperty,Value=true };
+        focus.Setters.Add(new Setter(Hyperlink.TextDecorationsProperty,TextDecorations.Underline));
+        wordStyle.Triggers.Add(focus);
+        double previousEnd=0;
+        for(int index=0;index<lyrics.Count;index++)
         {
-            stack.Children.Clear();
-            for(int i=0;i<lyrics.Count;i++)
+            var lyric=lyrics[index];
+            if((index==0 || !lyrics[index-1].Instrumental) && lyric.Words.Count>0 && lyric.Words[0].At-previousEnd>=.30)
             {
-                LyricLine lyric=lyrics[i];
-                var line=new TextBlock { Text=lyric.Text,FontSize=38,FontWeight=FontWeights.Bold,TextWrapping=TextWrapping.Wrap,
-                    Margin=new Thickness(0,0,0,12),Foreground=new SolidColorBrush(dim),Tag=i };
-                if(timed)
-                {
-                    line.Cursor=Cursors.Hand;
-                    line.MouseLeftButtonUp+=async delegate { await Command("seek",lyric.At); };
-                }
-                stack.Children.Add(line);
+                var gap=CreateLyricNote();
+                gapNotes.Add(index,gap);
+                stack.Children.Add(gap);
             }
-        }
-
-        // Update lyric rows in place so a playback change cannot reset a manual scroll position.
-        int oldIndex=activeLine;
-        if(oldIndex>=0 && oldIndex<stack.Children.Count) ((TextBlock)stack.Children[oldIndex]).Text=lyrics[oldIndex].Text;
-        else if(oldIndex==-2)
-            for(int i=0;i<stack.Children.Count;i++) ((TextBlock)stack.Children[i]).Text=lyrics[i].Text;
-        activeLine=index; activeWord=-1; lastFaded=-1; renderedWords.Clear();
-        var pastBrush=new SolidColorBrush(Mix(dim,Colors.Black,.20));
-        var upcomingBrush=new SolidColorBrush(dim);
-        for(int i=0;i<stack.Children.Count;i++) ((TextBlock)stack.Children[i]).Foreground=i<index?pastBrush:upcomingBrush;
-        if(index>=0 && lyrics[index].Words.Count>0)
-        {
-            var line=(TextBlock)stack.Children[index];
-            line.Inlines.Clear();
-            foreach(var word in lyrics[index].Words)
+            var line=new TextBlock { FontSize=38,FontWeight=FontWeights.Bold,TextWrapping=TextWrapping.Wrap,
+                Margin=new Thickness(0,0,0,12),Foreground=new SolidColorBrush(dim) };
+            var parts=new TextBlock[lyric.Words.Count];
+            if(lyric.At<0 || lyric.Instrumental) line.Text=lyric.Text;
+            for(int i=0;i<parts.Length;i++)
             {
+                var word=lyric.Words[i];
                 var part=new TextBlock { Text=word.Text.Trim(),FontSize=line.FontSize,FontWeight=line.FontWeight,
-                    Foreground=new SolidColorBrush(dim),IsHitTestVisible=false };
-                line.Inlines.Add(new InlineUIContainer(part) { BaselineAlignment=BaselineAlignment.Baseline });
+                    Foreground=new SolidColorBrush(dim) };
+                var link=new Hyperlink(new InlineUIContainer(part) { BaselineAlignment=BaselineAlignment.Baseline })
+                    { Style=wordStyle };
+                AutomationProperties.SetName(link,part.Text);
+                double? pressedAt=null;
+                link.PreviewMouseLeftButtonDown+=delegate { pressedAt=Position; };
+                link.Click+=async delegate
+                {
+                    double heardAt=pressedAt??Position;
+                    pressedAt=null;
+                    if((Keyboard.Modifiers & ModifierKeys.Shift)!=0)
+                    {
+                        if(frame==null || !frame.Playing) { Notice("Play the song before aligning a word."); return; }
+                        double error=word.At-heardAt-LyricLead-options.RandomTrailLeadMs/1000.0;
+                        options.TrackOffsets[key]=(int)Math.Round(error*1000);
+                        SaveDesktopOptions();
+                        if(desktop!=null && options.Style==3) desktop.ResetTrail();
+                        Notice("Random Trail aligned for this song.");
+                        return;
+                    }
+                    await Command("seek",word.At-MainLyricLead+.001);
+                };
+                line.Inlines.Add(link);
                 if(word.Text.Length>0 && char.IsWhiteSpace(word.Text[word.Text.Length-1])) line.Inlines.Add(new Run(" "));
-                renderedWords.Add(part);
+                parts[i]=part;
+            }
+            stack.Children.Add(line);
+            lineViews.Add(line);
+            lyricRows.Add(parts);
+            previousEnd=lyric.End;
+        }
+        var last=lyrics[lyrics.Count-1];
+        if(last.At>=0 && !last.Instrumental && frame!=null && frame.Duration-last.End>=.30)
+        {
+            var outro=CreateLyricNote();
+            gapNotes.Add(lyrics.Count,outro);
+            stack.Children.Add(outro);
+        }
+    }
+    private void ShowLines(int index,bool timed)
+    {
+        if(activeLine>=0)
+        {
+            var parts=lyricRows[activeLine];
+            foreach(var part in parts)
+            {
+                var brush=(SolidColorBrush)part.Foreground;
+                brush.BeginAnimation(SolidColorBrush.ColorProperty,null);
+                brush.Color=dim;
+                part.Effect=null;
             }
         }
+        activeLine=index; activeWord=-1; lastFaded=-1;
+        for(int i=0;i<lineViews.Count;i++) lineViews[i].Opacity=timed && i<index?.77:1;
         if(following) window.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(
             delegate { if(activeLine==index && following) Center(); }));
     }
     private void Center()
     {
-        if(activeLine<0) return;
+        if(options.HideMainLyrics || (gapIndex<0 && activeLine<0)) return;
         following=true; UI<Button>("Follow").Visibility=Visibility.Collapsed;
         var scroll=UI<ScrollViewer>("LyricScroll");
-        var line=UI<StackPanel>("LyricStack").Children.OfType<TextBlock>().FirstOrDefault(x=>x.Tag is int && (int)x.Tag==activeLine);
+        var line=gapIndex>=0?gapNotes[gapIndex]:lineViews[activeLine];
         if(line==null || line.ActualHeight<=0) return;
         var top=line.TranslatePoint(new Point(0,0),scroll).Y+scroll.VerticalOffset;
         scroll.ScrollToVerticalOffset(Math.Max(0,top-(scroll.ViewportHeight-line.ActualHeight)*.48));
@@ -590,8 +717,9 @@ internal sealed class Afterglow
         var before=brush.Color;
         Color after=on?white:dim;
         brush.BeginAnimation(SolidColorBrush.ColorProperty,null); brush.Color=after;
-        if(SystemParameters.ClientAreaAnimation)
-            brush.BeginAnimation(SolidColorBrush.ColorProperty,new ColorAnimation(before,after,TimeSpan.FromMilliseconds(175)){ FillBehavior=FillBehavior.Stop });
+        if(!on && SystemParameters.ClientAreaAnimation)
+            brush.BeginAnimation(SolidColorBrush.ColorProperty,new ColorAnimation(before,after,TimeSpan.FromMilliseconds(175))
+                { FillBehavior=FillBehavior.Stop,EasingFunction=new QuadraticEase { EasingMode=EasingMode.EaseOut } });
         var glow=part.Effect as DropShadowEffect;
         if(glow==null && !on) return;
         if(glow==null)
@@ -603,7 +731,8 @@ internal sealed class Afterglow
         glow.BeginAnimation(DropShadowEffect.OpacityProperty,null);
         glow.Opacity=target;
         if(SystemParameters.ClientAreaAnimation)
-            glow.BeginAnimation(DropShadowEffect.OpacityProperty,new DoubleAnimation(previous,target,TimeSpan.FromMilliseconds(180)){ FillBehavior=FillBehavior.Stop });
+            glow.BeginAnimation(DropShadowEffect.OpacityProperty,new DoubleAnimation(previous,target,TimeSpan.FromMilliseconds(on?105:180))
+                { FillBehavior=FillBehavior.Stop,EasingFunction=new QuadraticEase { EasingMode=EasingMode.EaseOut } });
     }
     private void UpdateControls()
     {
@@ -621,19 +750,31 @@ internal sealed class Afterglow
         if(name=="seek" && (!frame.Seek || frame.Duration<=0)) { Notice("This Spotify session does not expose seeking."); return; }
         var commandFrame=frame;
         string id=key;
+        if(name=="seek")
+        {
+            target=Math.Max(0,Math.Min(commandFrame.Duration,target));
+            pendingSeek=target;
+        }
+        double sentAt=Now;
         busy=true; UpdateControls();
         try
         {
-            if(!await media.Command(commandFrame,name,target)) Notice("Spotify declined the command.");
+            bool accepted=await media.Command(commandFrame,name,target);
+            pendingSeek=null;
+            if(closed) return;
+            if(!accepted) Notice("Spotify declined the command.");
             else if(name=="seek" && key==id && frame!=null)
             {
-                frame.Position=Math.Min(frame.Duration,Math.Max(0,target)); readingAt=Now; playbackClockRate=1; ignorePositionUntil=Now+.6;
+                playbackClock.Seek(commandFrame,target,sentAt,Now);
                 following=true;
+                UI<Button>("Follow").Visibility=Visibility.Collapsed;
                 if(desktop!=null) desktop.ResetTrail();
+                Render();
+                Center();
             }
         }
         catch(Exception ex) { Notice(ex.GetBaseException().Message); }
-        finally { busy=false; if(!closed) UpdateControls(); }
+        finally { pendingSeek=null; busy=false; if(!closed) UpdateControls(); }
     }
     private void Notice(string message)
     {
@@ -674,6 +815,7 @@ internal sealed class Afterglow
     }
     private void SetDesktop()
     {
+        SetDesktopFrameUpdates(false);
         if(!options.Enabled)
         {
             if(desktop!=null) desktop.Dispose();
@@ -684,6 +826,7 @@ internal sealed class Afterglow
             if(desktop==null) desktop=new DesktopLyrics(options,Command,SaveDesktopOptions);
             desktop.ApplyAppearance(accent);
             desktop.SetTrack(key,frame==null?"":frame.Title,UI<Image>("Cover").Source as BitmapSource);
+            SetDesktopFrameUpdates(options.Style==3 || options.Style==4);
         }
         catch(Exception error)
         {
@@ -698,56 +841,63 @@ internal sealed class Afterglow
         try { File.WriteAllText(Path.Combine(data,"desktop.json"),new JavaScriptSerializer().Serialize(options)); }
         catch(Exception ex) { Notice(ex.Message); }
     }
+    private static SolidColorBrush SettingsBrush(string hex)
+    {
+        Color color;
+        DesktopLyrics.TryLedColor(hex,out color);
+        return new SolidColorBrush(color);
+    }
     private Button SettingsButton(string label)
     {
-        return new Button { Style=window.TryFindResource(typeof(Button)) as Style,Content=label,Padding=new Thickness(14,8,14,8),Margin=new Thickness(0,0,7,0),
-            BorderThickness=new Thickness(1),Foreground=new SolidColorBrush(white),
-            BorderBrush=new SolidColorBrush(Color.FromRgb(107,79,122)),
-            Background=new SolidColorBrush(Color.FromRgb(55,37,67)) };
+        return new Button { Style=window.TryFindResource(typeof(Button)) as Style,Content=label,
+            Padding=new Thickness(13,8,13,8),Margin=new Thickness(0),MinHeight=36,
+            Foreground=new SolidColorBrush(white),BorderBrush=SettingsBrush("#544563"),Background=SettingsBrush("#292337") };
     }
     private CheckBox SettingsCheck(string text,bool selected)
     {
-        return new CheckBox { Content=text,IsChecked=selected,Foreground=new SolidColorBrush(white),
-            FontSize=14,Margin=new Thickness(0,7,0,7) };
+        return new CheckBox { Content=text,IsChecked=selected,Style=(Style)window.FindResource("SettingsSwitch") };
     }
-    private ListBox SettingsChoices(string label,string[] labels,int selected,Func<int,Color> swatch=null)
+    private ListBox SettingsChoices(string label,string[] labels,int selected,Func<int,Color> swatch=null,bool navigation=false)
     {
-        var list=new ListBox { Background=Brushes.Transparent,BorderThickness=new Thickness(0),Padding=new Thickness(0),
-            SelectionMode=SelectionMode.Single,Margin=new Thickness(0,2,0,7) };
+        var list=new ListBox { Background=Brushes.Transparent,BorderThickness=new Thickness(0),
+            SelectionMode=SelectionMode.Single,Margin=new Thickness(0,5,0,0),
+            Template=new ControlTemplate(typeof(ListBox)) { VisualTree=new FrameworkElementFactory(typeof(ItemsPresenter)) } };
         AutomationProperties.SetName(list,label);
-        ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Disabled);
-        ScrollViewer.SetVerticalScrollBarVisibility(list,ScrollBarVisibility.Disabled);
-        list.ItemsPanel=new ItemsPanelTemplate(new FrameworkElementFactory(typeof(WrapPanel)));
+        var itemsPanel=new FrameworkElementFactory(navigation?typeof(UniformGrid):typeof(WrapPanel));
+        if(navigation) itemsPanel.SetValue(UniformGrid.RowsProperty,1);
+        list.ItemsPanel=new ItemsPanelTemplate(itemsPanel);
         var tile=new FrameworkElementFactory(typeof(Border),"Tile");
-        tile.SetValue(Border.CornerRadiusProperty,new CornerRadius(10));
-        tile.SetValue(Border.BackgroundProperty,new SolidColorBrush(Color.FromRgb(42,29,54)));
-        tile.SetValue(Border.BorderBrushProperty,new SolidColorBrush(Color.FromRgb(78,59,92)));
+        tile.SetValue(Border.CornerRadiusProperty,new CornerRadius(11));
+        tile.SetValue(Border.BackgroundProperty,SettingsBrush("#252031"));
+        tile.SetValue(Border.BorderBrushProperty,SettingsBrush("#4C3F5D"));
         tile.SetValue(Border.BorderThicknessProperty,new Thickness(1));
-        tile.SetValue(Border.PaddingProperty,new Thickness(11,7,11,7));
+        tile.SetValue(Border.PaddingProperty,new Thickness(11,8,11,8));
         var content=new FrameworkElementFactory(typeof(ContentPresenter));
+        if(navigation) content.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);
         tile.AppendChild(content);
-        var template=new ControlTemplate(typeof(ListBoxItem)){ VisualTree=tile };
+        var template=new ControlTemplate(typeof(ListBoxItem)) { VisualTree=tile };
         var hovered=new Trigger { Property=UIElement.IsMouseOverProperty,Value=true };
-        hovered.Setters.Add(new Setter(Border.BackgroundProperty,new SolidColorBrush(Color.FromRgb(66,42,83)),"Tile"));
+        hovered.Setters.Add(new Setter(Border.BackgroundProperty,SettingsBrush("#362A49"),"Tile"));
         template.Triggers.Add(hovered);
-        var focused=new Trigger { Property=UIElement.IsKeyboardFocusWithinProperty,Value=true };
-        focused.Setters.Add(new Setter(Border.BorderBrushProperty,new SolidColorBrush(Color.FromRgb(228,180,255)),"Tile"));
-        template.Triggers.Add(focused);
         var active=new Trigger { Property=ListBoxItem.IsSelectedProperty,Value=true };
-        active.Setters.Add(new Setter(Border.BackgroundProperty,new LinearGradientBrush(
-            Color.FromRgb(100,53,130),Color.FromRgb(73,43,111),35),"Tile"));
-        active.Setters.Add(new Setter(Border.BorderBrushProperty,new SolidColorBrush(Color.FromRgb(216,150,250)),"Tile"));
+        active.Setters.Add(new Setter(Border.BackgroundProperty,SettingsBrush("#4B3566"),"Tile"));
+        active.Setters.Add(new Setter(Border.BorderBrushProperty,SettingsBrush("#C49BEF"),"Tile"));
         template.Triggers.Add(active);
+        var focused=new Trigger { Property=UIElement.IsKeyboardFocusWithinProperty,Value=true };
+        focused.Setters.Add(new Setter(Border.BorderBrushProperty,SettingsBrush("#F3DCFF"),"Tile"));
+        template.Triggers.Add(focused);
+        var disabled=new Trigger { Property=UIElement.IsEnabledProperty,Value=false };
+        disabled.Setters.Add(new Setter(UIElement.OpacityProperty,.48,"Tile"));
+        template.Triggers.Add(disabled);
         for(int i=0;i<labels.Length;i++)
         {
             var row=new StackPanel { Orientation=Orientation.Horizontal };
             if(swatch!=null)
-            {
-                var dot=new Border { Width=11,Height=11,CornerRadius=new CornerRadius(6),Margin=new Thickness(0,0,6,0),
-                    VerticalAlignment=VerticalAlignment.Center,Background=new SolidColorBrush(swatch(i)) };
-                row.Children.Add(dot);
-            }
-            row.Children.Add(new TextBlock { Text=labels[i],Foreground=new SolidColorBrush(white),FontSize=13 });
+                row.Children.Add(new Border { Width=13,Height=13,CornerRadius=new CornerRadius(7),
+                    Margin=new Thickness(0,0,8,0),VerticalAlignment=VerticalAlignment.Center,
+                    Background=new SolidColorBrush(swatch(i)),BorderThickness=new Thickness(1),BorderBrush=SettingsBrush("#A28FAE") });
+            row.Children.Add(new TextBlock { Text=labels[i],Foreground=new SolidColorBrush(white),
+                FontSize=13,FontWeight=FontWeights.SemiBold });
             var item=new ListBoxItem { Content=row,Template=template,Margin=new Thickness(0,0,6,6),Cursor=Cursors.Hand };
             AutomationProperties.SetName(item,labels[i]);
             list.Items.Add(item);
@@ -755,188 +905,345 @@ internal sealed class Afterglow
         list.SelectedIndex=selected;
         return list;
     }
+    private StackPanel SettingsCard(Panel page,string title)
+    {
+        var card=new StackPanel();
+        card.Children.Add(new TextBlock { Text=title,FontSize=16,FontWeight=FontWeights.SemiBold,
+            Foreground=new SolidColorBrush(white),Margin=new Thickness(0,0,0,5) });
+        page.Children.Add(new Border { Background=SettingsBrush("#211B2D"),BorderBrush=SettingsBrush("#453850"),
+            BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(14),Padding=new Thickness(15,12,15,12),
+            Margin=new Thickness(0,0,0,11),Child=card });
+        return card;
+    }
+    private TextBlock SettingsHint(string text)
+    {
+        return new TextBlock { Foreground=SettingsBrush("#C9B7D7"),FontSize=12,Text=text,
+            TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,5) };
+    }
+    private TextBlock SettingsLabel(Panel panel,string text)
+    {
+        var label=Label(text);
+        label.Foreground=new SolidColorBrush(white);
+        label.FontWeight=FontWeights.SemiBold;
+        panel.Children.Add(label);
+        return label;
+    }
+    private Slider SettingsSlider(Panel panel,string name,double min,double max,double value,double step)
+    {
+        var slider=new Slider { Style=(Style)window.FindResource("PlaybackSlider"),Minimum=min,Maximum=max,
+            Value=value,SmallChange=step,LargeChange=step*5,TickFrequency=step,IsSnapToTickEnabled=true,
+            IsMoveToPointEnabled=true,Height=23 };
+        AutomationProperties.SetName(slider,name);
+        panel.Children.Add(slider);
+        return slider;
+    }
     private void Settings()
     {
-        var root=new DockPanel { Margin=new Thickness(22) };
-        var dialog=Dialog("Afterglow settings",root,480);
-        dialog.Width=560;
-        dialog.Height=520;
-        dialog.Background=new LinearGradientBrush(Color.FromRgb(34,22,46),Color.FromRgb(19,15,28),52);
+        var root=new DockPanel { Margin=new Thickness(21,17,21,15) };
+        var dialog=Dialog("Afterglow settings",root,Math.Min(700,SystemParameters.WorkArea.Height-36));
+        dialog.Width=Math.Min(680,SystemParameters.WorkArea.Width-26);
+        dialog.MinWidth=480;
+        dialog.MinHeight=355;
+        dialog.ResizeMode=ResizeMode.CanResizeWithGrip;
+        dialog.Background=new LinearGradientBrush(Color.FromRgb(30,23,43),Color.FromRgb(17,15,24),52);
+        dialog.Resources.Add(typeof(TextBlock),window.FindResource(typeof(TextBlock)));
+        dialog.ShowInTaskbar=false;
 
-        var heading=new StackPanel { Margin=new Thickness(1,0,0,13) };
+        var heading=new StackPanel { Margin=new Thickness(0,0,0,13) };
         DockPanel.SetDock(heading,Dock.Top);
         root.Children.Add(heading);
-        heading.Children.Add(new TextBlock { Text="Settings",FontSize=26,FontWeight=FontWeights.SemiBold,Foreground=new SolidColorBrush(white) });
-        var tabs=new StackPanel { Orientation=Orientation.Horizontal,Margin=new Thickness(0,10,0,0) };
+        heading.Children.Add(new TextBlock { Text="Settings",FontSize=27,FontWeight=FontWeights.SemiBold,
+            Margin=new Thickness(0,0,0,8) });
+        var tabs=SettingsChoices("Settings pages",new[]{"Desktop","Lyrics & sync","LED & glass","Discord"},0,null,true);
         heading.Children.Add(tabs);
 
-        var footer=new DockPanel { Margin=new Thickness(0,13,0,0),LastChildFill=false };
+        var footer=new DockPanel { Margin=new Thickness(0,12,0,0),LastChildFill=false };
         DockPanel.SetDock(footer,Dock.Bottom);
         root.Children.Add(footer);
-        var latest=SettingsButton("Updates");
-        latest.ToolTip="Open the official release page in your browser.";
-        latest.Click+=delegate
-        {
-            try
-            {
-                if(string.IsNullOrEmpty(ReleaseInfo.UpdateUrl))
-                {
-                    MessageBox.Show(dialog,"An official release page has not been configured yet.","Afterglow updates");
-                    return;
-                }
-                Process.Start(new ProcessStartInfo(ReleaseInfo.UpdateUrl) { UseShellExecute=true });
-            }
-            catch(Exception ex) { Notice(ex.Message); }
+        var actions=new StackPanel { Orientation=Orientation.Horizontal };
+        DockPanel.SetDock(actions,Dock.Right);
+        footer.Children.Add(actions);
+        var updates=SettingsButton("Updates");
+        updates.Click+=delegate {
+            try {
+                if(string.IsNullOrEmpty(ReleaseInfo.UpdateUrl)) MessageBox.Show(dialog,"An official release page has not been configured yet.","Afterglow updates");
+                else Process.Start(new ProcessStartInfo(ReleaseInfo.UpdateUrl) { UseShellExecute=true });
+            } catch(Exception ex) { MessageBox.Show(dialog,ex.Message,"Afterglow updates"); }
         };
-        footer.Children.Add(latest);
-        var buttons=new StackPanel { Orientation=Orientation.Horizontal };
-        DockPanel.SetDock(buttons,Dock.Right);
-        footer.Children.Add(buttons);
-        var preview=SettingsButton("Preview desktop");
+        actions.Children.Add(updates);
+        var preview=SettingsButton("Save & preview desktop");
+        preview.Margin=new Thickness(0,0,8,0);
+        actions.Children.Add(preview);
         var apply=SettingsButton("Apply");
         apply.IsDefault=true;
-        apply.Background=new SolidColorBrush(Color.FromRgb(94,48,106));
-        buttons.Children.Add(preview); buttons.Children.Add(apply);
+        apply.Background=SettingsBrush("#583F78");
+        apply.BorderBrush=SettingsBrush("#9F77C6");
+        actions.Children.Add(apply);
 
-        var panel=new Border { CornerRadius=new CornerRadius(15),Padding=new Thickness(17,9,17,15),
-            BorderThickness=new Thickness(1),BorderBrush=new SolidColorBrush(Color.FromRgb(79,57,93)),
-            Background=new SolidColorBrush(Color.FromArgb(155,52,35,64)) };
-        root.Children.Add(panel);
-        var scroll=new ScrollViewer { VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
-        panel.Child=scroll;
-        var desktopPage=new StackPanel();
-        var lyricsPage=new StackPanel();
-        var lookPage=new StackPanel();
-        var pages=new[]{desktopPage,lyricsPage,lookPage};
-        var tabButtons=new[]{SettingsButton("Desktop"),SettingsButton("Lyrics & sync"),SettingsButton("Appearance")};
-        Action<int> select=delegate(int chosen)
+        var scroll=new ScrollViewer { VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,PanningMode=PanningMode.VerticalOnly };
+        root.Children.Add(scroll);
+        var pages=new[]{new StackPanel(),new StackPanel(),new StackPanel(),new StackPanel()};
+        foreach(var page in pages) page.Margin=new Thickness(0,0,8,0);
+        tabs.SelectionChanged+=delegate
         {
-            scroll.Content=pages[chosen];
+            if(tabs.SelectedIndex<0) return;
+            scroll.Content=pages[tabs.SelectedIndex];
             scroll.ScrollToTop();
-            for(int i=0;i<tabButtons.Length;i++)
-                tabButtons[i].Background=new SolidColorBrush(i==chosen?Color.FromRgb(103,54,117):Color.FromRgb(55,37,67));
         };
-        for(int i=0;i<tabButtons.Length;i++)
-        {
-            int index=i;
-            tabButtons[i].Click+=delegate { select(index); };
-            tabs.Children.Add(tabButtons[i]);
-        }
-        select(0);
+        scroll.Content=pages[0];
 
+        var desktopCard=SettingsCard(pages[0],"Desktop lyrics");
         var enable=SettingsCheck("Show lyrics on the desktop",options.Enabled);
-        desktopPage.Children.Add(enable);
-        var behind=SettingsCheck("Try behind desktop icons",options.BehindIcons);
-        desktopPage.Children.Add(behind);
-        desktopPage.Children.Add(Label("Animation"));
-        var modes=SettingsChoices("Lyric animation",new[]{"Fast word pop","Word crossfade","Full line crossfade","Random trail"},options.Style);
-        desktopPage.Children.Add(modes);
-        desktopPage.Children.Add(Label("Position"));
+        var behind=SettingsCheck("Place lyrics behind desktop icons",options.BehindIcons);
+        desktopCard.Children.Add(enable);
+        desktopCard.Children.Add(behind);
+        var sizeCard=SettingsCard(pages[0],"Desktop sizing");
+        var lyricSizeLabel=SettingsLabel(sizeCard,"Lyrics size");
+        var lyricSize=SettingsSlider(sizeCard,"Lyrics size",60,160,options.LyricsSize,5);
+        var coverSizeLabel=SettingsLabel(sizeCard,"Album cover size");
+        var coverSize=SettingsSlider(sizeCard,"Album cover size",28,144,options.CoverSize,2);
+        var animationCard=SettingsCard(pages[0],"Animation");
+        var modes=SettingsChoices("Desktop animation",new[]{"Fast word pop","Word crossfade","Full line crossfade","Random trail","Fisheye"},options.Style);
+        animationCard.Children.Add(modes);
+        SettingsLabel(animationCard,"Lyric position");
         var position=SettingsChoices("Lyric position",new[]{"Center","Lower center"},options.Position==1?1:0);
-        desktopPage.Children.Add(position);
+        animationCard.Children.Add(position);
+        var speedLabel=SettingsLabel(animationCard,"Transition speed");
+        var speed=SettingsSlider(animationCard,"Transition speed",60,480,options.Speed,10);
+        SettingsLabel(animationCard,"Previous word fade");
+        var wordFade=SettingsChoices("Previous word fade",new[]{"Fast","Slow"},options.FastTrailFade?0:1);
+        animationCard.Children.Add(wordFade);
+        animationCard.Children.Add(SettingsHint("Previous word fade applies to Random trail."));
+        Action animationOptions=delegate
+        {
+            wordFade.IsEnabled=modes.SelectedIndex==3;
+            position.IsEnabled=modes.SelectedIndex!=3;
+        };
+        modes.SelectionChanged+=delegate { animationOptions(); };
+        animationOptions();
 
+        var lyricsCard=SettingsCard(pages[1],"Main player");
         var showMain=SettingsCheck("Show lyrics in the main player",!options.HideMainLyrics);
-        lyricsPage.Children.Add(showMain);
-        var syncLabel=Label("Lyrics sync");
-        lyricsPage.Children.Add(syncLabel);
-        var sync=new Slider { Minimum=-1500,Maximum=1500,Value=options.SyncLeadMs,TickFrequency=20,IsSnapToTickEnabled=true };
-        lyricsPage.Children.Add(sync);
-        var help=Label("Move right when lyrics appear late. This adjusts the player and desktop together.");
-        help.Foreground=new SolidColorBrush(dim);
-        lyricsPage.Children.Add(help);
-        var wordFadeLabel=Label("Previous word fade · Random trail");
-        lyricsPage.Children.Add(wordFadeLabel);
-        var wordFade=SettingsChoices("Previous word fade",new[]{"Current","Slow"},options.SlowPreviousWordFade?1:0);
-        wordFade.IsEnabled=modes.SelectedIndex==3;
-        lyricsPage.Children.Add(wordFade);
-        modes.SelectionChanged+=delegate { wordFade.IsEnabled=modes.SelectedIndex==3; position.IsEnabled=modes.SelectedIndex!=3; };
-        position.IsEnabled=modes.SelectedIndex!=3;
-        var speedLabel=Label("Transition speed");
-        lyricsPage.Children.Add(speedLabel);
-        var speed=new Slider { Minimum=60,Maximum=480,Value=options.Speed };
-        lyricsPage.Children.Add(speed);
+        lyricsCard.Children.Add(showMain);
+        var mainSyncLabel=SettingsLabel(lyricsCard,"Extra offset");
+        var mainSync=SettingsSlider(lyricsCard,"Main player extra offset",-2500,2500,options.MainLyricLeadMs,10);
+        lyricsCard.Children.Add(SettingsHint("Move right if words in the main player are late. This adds to the shared offset."));
+        var resetMainSync=SettingsButton("Reset main player offset");
+        resetMainSync.HorizontalAlignment=HorizontalAlignment.Left;
+        resetMainSync.Click+=delegate { mainSync.Value=0; };
+        lyricsCard.Children.Add(resetMainSync);
+        var timingCard=SettingsCard(pages[1],"Lyrics timing");
+        var syncLabel=SettingsLabel(timingCard,"Sync offset");
+        var sync=SettingsSlider(timingCard,"Lyrics sync offset", -1500,1500,options.SyncLeadMs,10);
+        timingCard.Children.Add(SettingsHint("Move right if lyrics are late. The offset applies to the main player and desktop."));
+        var resetSync=SettingsButton("Reset offset");
+        resetSync.HorizontalAlignment=HorizontalAlignment.Left;
+        resetSync.Margin=new Thickness(0,5,0,0);
+        resetSync.Click+=delegate { sync.Value=new DesktopOptions().SyncLeadMs; };
+        timingCard.Children.Add(resetSync);
+        var trailTimingCard=SettingsCard(pages[1],"Random Trail timing");
+        var trailSyncLabel=SettingsLabel(trailTimingCard,"Extra offset");
+        var trailSync=SettingsSlider(trailTimingCard,"Random Trail extra offset",-2500,2500,options.RandomTrailLeadMs,10);
+        trailTimingCard.Children.Add(SettingsHint("Move right if Random Trail words still look late. This adds to the shared offset in Random Trail only."));
+        var resetTrailSync=SettingsButton("Reset Random Trail offset");
+        resetTrailSync.HorizontalAlignment=HorizontalAlignment.Left;
+        resetTrailSync.Click+=delegate { trailSync.Value=0; };
+        trailTimingCard.Children.Add(resetTrailSync);
+        trailTimingCard.Children.Add(SettingsHint("To align this song, hold Shift and click a word in the main lyrics as you hear it."));
+        string calibrationTrack=key;
+        var resetSong=SettingsButton("Clear this song's timing adjustment");
+        resetSong.HorizontalAlignment=HorizontalAlignment.Left;
+        resetSong.IsEnabled=options.TrackOffsets.ContainsKey(calibrationTrack);
+        bool clearCalibration=false;
+        resetSong.Click+=delegate { clearCalibration=true; resetSong.IsEnabled=false; };
+        trailTimingCard.Children.Add(resetSong);
 
-        var led=SettingsCheck("Desktop LED border",options.LedEdgeEnabled);
-        lookPage.Children.Add(led);
-        var ledPanel=new StackPanel();
-        lookPage.Children.Add(ledPanel);
-        ledPanel.IsEnabled=options.LedEdgeEnabled;
-        led.Checked+=delegate { ledPanel.IsEnabled=true; ledPanel.Opacity=1; };
-        led.Unchecked+=delegate { ledPanel.IsEnabled=false; ledPanel.Opacity=.52; };
-        ledPanel.Opacity=options.LedEdgeEnabled?1:.52;
-        ledPanel.Children.Add(Label("Trail style"));
+        var lightCard=SettingsCard(pages[2],"Desktop LED border");
+        var led=SettingsCheck("Show LED border",options.LedEdgeEnabled);
+        lightCard.Children.Add(led);
+        var sample=new Grid { Height=115,Margin=new Thickness(0,7,0,10),ClipToBounds=true };
+        sample.Children.Add(new Border { Background=SettingsBrush("#120F1B"),CornerRadius=new CornerRadius(14) });
+        var sampleEdge=new Grid { Margin=new Thickness(13),IsHitTestVisible=false };
+        var sampleStrokes=DesktopLyrics.CreateLedStrokes(sampleEdge);
+        sample.Children.Add(sampleEdge);
+        sample.Children.Add(new TextBlock { Text="LED preview",Foreground=SettingsBrush("#C9B7D7"),
+            HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center });
+        lightCard.Children.Add(sample);
+        var lightControls=new StackPanel();
+        lightCard.Children.Add(lightControls);
+        SettingsLabel(lightControls,"Trail style");
         var ledStyle=SettingsChoices("LED trail style",DesktopLyrics.LedStyles,options.LedStyle);
-        ledPanel.Children.Add(ledStyle);
-        ledPanel.Children.Add(Label("Color palette"));
-        var palette=SettingsChoices("LED color",DesktopLyrics.LedPalettes,options.LedPalette,
+        lightControls.Children.Add(ledStyle);
+        SettingsLabel(lightControls,"Color palette");
+        var palette=SettingsChoices("LED color palette",DesktopLyrics.LedPalettes,options.LedPalette,
             i=>DesktopLyrics.LedColor(i,accent,options.LedCustomColor));
-        ledPanel.Children.Add(palette);
-        var customPanel=new StackPanel { Margin=new Thickness(0,0,0,5) };
-        customPanel.Children.Add(Label("Custom color · Hex #RRGGBB"));
-        var custom=new TextBox { Text=options.LedCustomColor,MaxLength=7,Width=122,HorizontalAlignment=HorizontalAlignment.Left,
-            Background=new SolidColorBrush(Color.FromRgb(35,22,48)),Foreground=new SolidColorBrush(white),
-            BorderBrush=new SolidColorBrush(Color.FromRgb(116,82,135)),Padding=new Thickness(8,5,8,5) };
-        var validation=new TextBlock { Foreground=new SolidColorBrush(Color.FromRgb(255,160,185)),FontSize=12 };
-        customPanel.Children.Add(custom);
+        lightControls.Children.Add(palette);
+
+        var customPanel=new StackPanel { Margin=new Thickness(0,1,0,3) };
+        lightControls.Children.Add(customPanel);
+        SettingsLabel(customPanel,"Custom color");
+        var customRow=new StackPanel { Orientation=Orientation.Horizontal };
+        customPanel.Children.Add(customRow);
+        var custom=new TextBox { Text=options.LedCustomColor,MaxLength=16,Width=114,FontSize=14,Padding=new Thickness(9,6,9,6),
+            Background=SettingsBrush("#171222"),Foreground=new SolidColorBrush(white),CaretBrush=new SolidColorBrush(white),
+            BorderBrush=SettingsBrush("#9272AE"),VerticalContentAlignment=VerticalAlignment.Center };
+        AutomationProperties.SetName(custom,"Custom hex color");
+        customRow.Children.Add(custom);
+        var swatch=new Border { Width=30,Height=30,Margin=new Thickness(9,0,9,0),CornerRadius=new CornerRadius(7),
+            VerticalAlignment=VerticalAlignment.Center,BorderThickness=new Thickness(1),BorderBrush=SettingsBrush("#A28FAE") };
+        customRow.Children.Add(swatch);
+        var customTile=(ListBoxItem)palette.Items[DesktopLyrics.LedPalettes.Length-1];
+        var customTileSwatch=(Border)((StackPanel)customTile.Content).Children[0];
+        var pickerButton=SettingsButton("Pick color…");
+        customRow.Children.Add(pickerButton);
+        var validation=SettingsHint("");
         customPanel.Children.Add(validation);
-        ledPanel.Children.Add(customPanel);
-        Action colorPage=delegate
+        pickerButton.Click+=delegate
         {
-            customPanel.Visibility=palette.SelectedIndex==DesktopLyrics.LedPalettes.Length-1?Visibility.Visible:Visibility.Collapsed;
-            validation.Text="";
+            Color current;
+            if(!DesktopLyrics.TryLedColor(custom.Text,out current)) current=accent;
+            using(var picker=new System.Windows.Forms.ColorDialog { FullOpen=true,AnyColor=true,
+                Color=System.Drawing.Color.FromArgb(current.R,current.G,current.B) })
+            {
+                var owner=new SettingsPickerOwner(new System.Windows.Interop.WindowInteropHelper(dialog).Handle);
+                if(picker.ShowDialog(owner)==System.Windows.Forms.DialogResult.OK)
+                    custom.Text=FormatLedColor(Color.FromRgb(picker.Color.R,picker.Color.G,picker.Color.B));
+            }
         };
-        palette.SelectionChanged+=delegate { colorPage(); };
-        colorPage();
-        var ledLabel=Label("LED intensity");
-        ledPanel.Children.Add(ledLabel);
-        var intensity=new Slider { Minimum=0,Maximum=100,Value=options.LedEdgeIntensity };
-        ledPanel.Children.Add(intensity);
-        var motionLabel=Label("Chase speed");
-        ledPanel.Children.Add(motionLabel);
-        var motion=new Slider { Minimum=0,Maximum=100,Value=options.LedMotionSpeed };
-        ledPanel.Children.Add(motion);
-        var tintLabel=Label("Glass tint");
-        lookPage.Children.Add(tintLabel);
-        var tint=new Slider { Minimum=0,Maximum=46,Value=options.Tint };
-        lookPage.Children.Add(tint);
-        Action labels=delegate
+
+        var intensityLabel=SettingsLabel(lightControls,"Brightness");
+        var intensity=SettingsSlider(lightControls,"LED brightness",0,100,options.LedEdgeIntensity,1);
+        var motionLabel=SettingsLabel(lightControls,"Chase speed");
+        var motion=SettingsSlider(lightControls,"LED animation speed",0,100,options.LedMotionSpeed,1);
+        var tintCard=SettingsCard(pages[2],"Album glass");
+        var tintLabel=SettingsLabel(tintCard,"Tint");
+        var tint=SettingsSlider(tintCard,"Glass tint",0,46,options.Tint,1);
+        Action refreshPreview=delegate
         {
-            speedLabel.Text="Transition speed   "+(int)speed.Value+" ms";
-            tintLabel.Text="Glass tint   "+(int)tint.Value+"%";
-            ledLabel.Text="LED intensity   "+(int)intensity.Value+"%";
-            motionLabel.Text="Animation speed   "+(int)motion.Value+"%";
-            int lead=(int)sync.Value;
-            syncLabel.Text=lead==0?"Lyrics sync   0 ms":"Lyrics sync   "+Math.Abs(lead)+" ms "+(lead>0?"earlier":"later");
+            bool customSelected=palette.SelectedIndex==DesktopLyrics.LedPalettes.Length-1;
+            customPanel.Visibility=customSelected?Visibility.Visible:Visibility.Collapsed;
+            lightControls.IsEnabled=led.IsChecked==true;
+            Color color;
+            bool valid=DesktopLyrics.TryLedColor(custom.Text,out color);
+            validation.Text=valid?"Hex color":string.IsNullOrWhiteSpace(custom.Text)?"Enter a hex color, such as #BC70FF.":"Enter three or six hex digits.";
+            validation.Foreground=SettingsBrush(valid?"#C9B7D7":"#FFA3BA");
+            swatch.Background=valid?new SolidColorBrush(color):Brushes.Transparent;
+            customTileSwatch.Background=swatch.Background;
+            DesktopLyrics.PaintLedEdge(sampleEdge,sampleStrokes,sampleEdge.ActualWidth,sampleEdge.ActualHeight,
+                accent,led.IsChecked==true && (!customSelected || valid),
+                ledStyle.SelectedIndex,palette.SelectedIndex,custom.Text,intensity.Value,motion.Value);
         };
-        labels();
-        speed.ValueChanged+=delegate { labels(); }; tint.ValueChanged+=delegate { labels(); };
-        intensity.ValueChanged+=delegate { labels(); }; sync.ValueChanged+=delegate { labels(); };
-        motion.ValueChanged+=delegate { labels(); };
+        Action refreshLabels=delegate
+        {
+            speedLabel.Text="Transition  ·  "+(int)speed.Value+" ms";
+            tintLabel.Text="Tint  ·  "+(int)tint.Value+"%";
+            intensityLabel.Text="Brightness  ·  "+(int)intensity.Value+"%";
+            motionLabel.Text="Chase speed  ·  "+(int)motion.Value+"%";
+            syncLabel.Text=OffsetText("Offset",(int)sync.Value);
+            mainSyncLabel.Text=OffsetText("Extra offset",(int)mainSync.Value);
+            trailSyncLabel.Text=OffsetText("Extra offset",(int)trailSync.Value);
+            lyricSizeLabel.Text="Lyrics size  ·  "+(int)lyricSize.Value+"%";
+            coverSizeLabel.Text="Album cover size  ·  "+(int)coverSize.Value+" px";
+        };
+        refreshLabels();
+        refreshPreview();
+        speed.ValueChanged+=delegate { refreshLabels(); };
+        lyricSize.ValueChanged+=delegate { refreshLabels(); };
+        coverSize.ValueChanged+=delegate { refreshLabels(); };
+        tint.ValueChanged+=delegate { refreshLabels(); };
+        sync.ValueChanged+=delegate { refreshLabels(); };
+        mainSync.ValueChanged+=delegate { refreshLabels(); };
+        trailSync.ValueChanged+=delegate { refreshLabels(); };
+        intensity.ValueChanged+=delegate { refreshLabels(); refreshPreview(); };
+        motion.ValueChanged+=delegate { refreshLabels(); refreshPreview(); };
+        led.Checked+=delegate { refreshPreview(); };
+        led.Unchecked+=delegate { refreshPreview(); };
+        palette.SelectionChanged+=delegate { refreshPreview(); };
+        ledStyle.SelectionChanged+=delegate { refreshPreview(); };
+        custom.TextChanged+=delegate { refreshPreview(); };
+        sampleEdge.SizeChanged+=delegate { refreshPreview(); };
+
+        var fisheyeCard=SettingsCard(pages[2],"Fisheye colors");
+        var fisheyePreview=new Fisheye { Height=150,Margin=new Thickness(0,0,0,8) };
+        fisheyePreview.Display("Previous line",new[]{"Current","lyric","line"},1,"Next line",160);
+        fisheyeCard.Children.Add(fisheyePreview);
+        Func<int,Color> fisheyeSwatch=i=>Fisheye.TextColor(i,accent);
+        SettingsLabel(fisheyeCard,"Highlighted word");
+        var fisheyeHighlight=SettingsChoices("Fisheye highlighted word",Fisheye.ColorNames,options.FisheyeHighlight,fisheyeSwatch);
+        fisheyeCard.Children.Add(fisheyeHighlight);
+        SettingsLabel(fisheyeCard,"Other words in the center line");
+        var fisheyeCenter=SettingsChoices("Fisheye center line",Fisheye.ColorNames,options.FisheyeCenter,fisheyeSwatch);
+        fisheyeCard.Children.Add(fisheyeCenter);
+        SettingsLabel(fisheyeCard,"Previous and next lines");
+        var fisheyeNeighbors=SettingsChoices("Fisheye surrounding lines",Fisheye.ColorNames,options.FisheyeNeighbors,fisheyeSwatch);
+        fisheyeCard.Children.Add(fisheyeNeighbors);
+        Action updateFisheye=delegate
+        {
+            fisheyePreview.ApplyColors(fisheyeSwatch(fisheyeHighlight.SelectedIndex),
+                fisheyeSwatch(fisheyeCenter.SelectedIndex),fisheyeSwatch(fisheyeNeighbors.SelectedIndex));
+        };
+        fisheyeHighlight.SelectionChanged+=delegate { updateFisheye(); };
+        fisheyeCenter.SelectionChanged+=delegate { updateFisheye(); };
+        fisheyeNeighbors.SelectionChanged+=delegate { updateFisheye(); };
+        updateFisheye();
+
+        var discordCard=SettingsCard(pages[3],"Discord Rich Presence");
+        discordCard.Children.Add(SettingsHint("Share the current song in your Discord activity when Spotify is playing."));
+        SettingsLabel(discordCard,"Discord Application ID");
+        var discordId=new TextBox { Text=options.DiscordApplicationId??"",MaxLength=32,Padding=new Thickness(9,6,9,6),
+            Background=SettingsBrush("#171222"),Foreground=new SolidColorBrush(white),BorderBrush=SettingsBrush("#9272AE") };
+        AutomationProperties.SetName(discordId,"Discord Application ID");
+        discordCard.Children.Add(discordId);
+        var discordHint=SettingsHint("Leave this blank to turn off sharing. Setup instructions are in the README.");
+        discordCard.Children.Add(discordHint);
         Action<bool> save=delegate(bool demo)
         {
-            Color customColor;
-            if(led.IsChecked==true && palette.SelectedIndex==DesktopLyrics.LedPalettes.Length-1
-                && !DesktopLyrics.TryLedColor(custom.Text,out customColor))
+            string applicationId=discordId.Text.Trim();
+            if(applicationId.Length>0 && !DiscordPresence.ValidId(applicationId))
             {
-                select(2);
-                validation.Text="Enter a six-digit color, such as #BC70FF.";
-                custom.Focus();
+                tabs.SelectedIndex=3;
+                discordHint.Text="Enter the numeric Application ID from Discord’s Developer Portal.";
+                discordId.Focus();
+                return;
+            }
+            Color customColor;
+            bool validColor=DesktopLyrics.TryLedColor(custom.Text,out customColor);
+            if(led.IsChecked==true && palette.SelectedIndex==DesktopLyrics.LedPalettes.Length-1 && !validColor)
+            {
+                tabs.SelectedIndex=2;
+                custom.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(delegate
+                {
+                    custom.BringIntoView();
+                    custom.Focus();
+                    custom.SelectAll();
+                }));
                 return;
             }
             bool behindIcons=behind.IsChecked==true;
             if(desktop!=null && options.BehindIcons!=behindIcons) { desktop.Dispose(); desktop=null; }
             options.Enabled=demo || enable.IsChecked==true;
             options.BehindIcons=behindIcons;
-            options.SlowPreviousWordFade=wordFade.SelectedIndex==1;
+            options.FastTrailFade=wordFade.SelectedIndex==0;
             options.Style=modes.SelectedIndex; options.Speed=(int)speed.Value; options.Tint=(int)tint.Value;
             options.Position=position.SelectedIndex;
+            options.FisheyeHighlight=fisheyeHighlight.SelectedIndex;
+            options.FisheyeCenter=fisheyeCenter.SelectedIndex;
+            options.FisheyeNeighbors=fisheyeNeighbors.SelectedIndex;
+            options.LyricsSize=(int)lyricSize.Value;
+            options.CoverSize=(int)coverSize.Value;
+            options.DiscordApplicationId=applicationId;
+            discord.Update(applicationId,frame);
             options.SyncLeadMs=(int)sync.Value;
+            options.MainLyricLeadMs=(int)mainSync.Value;
+            options.RandomTrailLeadMs=(int)trailSync.Value;
+            if(clearCalibration) options.TrackOffsets.Remove(calibrationTrack);
             options.HideMainLyrics=showMain.IsChecked!=true;
             options.LedEdgeEnabled=led.IsChecked==true;
             options.LedEdgeIntensity=(int)intensity.Value;
             options.LedStyle=ledStyle.SelectedIndex;
             options.LedPalette=palette.SelectedIndex;
-            options.LedCustomColor=(custom.Text??"").Trim();
+            if(validColor) options.LedCustomColor=FormatLedColor(customColor);
             options.LedMotionSpeed=(int)motion.Value;
             ApplyMainView();
             SetDesktop();
@@ -963,6 +1270,19 @@ internal sealed class Afterglow
         apply.Click+=delegate { save(false); };
         preview.Click+=delegate { save(true); };
         dialog.ShowDialog();
+    }
+    private static string OffsetText(string label,int offset)
+    {
+        return label+"  ·  "+Math.Abs(offset)+" ms"+(offset==0?"":offset>0?" earlier":" later");
+    }
+    private static string FormatLedColor(Color color)
+    {
+        return string.Format(CultureInfo.InvariantCulture,"#{0:X2}{1:X2}{2:X2}",color.R,color.G,color.B);
+    }
+    private sealed class SettingsPickerOwner : System.Windows.Forms.IWin32Window
+    {
+        public IntPtr Handle { get; private set; }
+        internal SettingsPickerOwner(IntPtr handle) { Handle=handle; }
     }
     private void Import()
     {
@@ -999,11 +1319,92 @@ internal sealed class Afterglow
             try
             {
                 File.WriteAllText(path,editor.Text);
+                if(options.TrackOffsets.Remove(id)) SaveDesktopOptions();
                 if(key==id) SetLyrics(editor.Text,"Imported lyrics");
                 dialog.Close();
             }
             catch(Exception ex) { label.Text=ex.Message; }
         };
         dialog.ShowDialog();
+    }
+}
+
+internal sealed class PlaybackScrubber
+{
+    private readonly Slider slider;
+    private readonly Func<double> duration;
+    private readonly Func<double,Task> seek;
+    internal bool Dragging { get; private set; }
+
+    internal PlaybackScrubber(Slider slider,Func<double> duration,Func<double,Task> seek)
+    {
+        this.slider=slider;
+        this.duration=duration;
+        this.seek=seek;
+        slider.PreviewMouseLeftButtonDown+=Begin;
+        slider.PreviewMouseMove+=Move;
+        slider.PreviewMouseLeftButtonUp+=Finish;
+        slider.LostMouseCapture+=delegate { Dragging=false; };
+        slider.PreviewKeyDown+=KeyboardSeek;
+        slider.IsEnabledChanged+=delegate { if(!slider.IsEnabled) Cancel(); };
+    }
+
+    internal void Cancel()
+    {
+        Dragging=false;
+        if(slider.IsMouseCaptured) slider.ReleaseMouseCapture();
+    }
+
+    private void Begin(object sender,MouseButtonEventArgs e)
+    {
+        if(!slider.IsEnabled || duration()<=0) return;
+        slider.Focus();
+        Dragging=slider.CaptureMouse();
+        if(!Dragging) return;
+        SetPointerValue(e);
+        e.Handled=true;
+    }
+
+    private void Move(object sender,MouseEventArgs e)
+    {
+        if(Dragging) SetPointerValue(e);
+    }
+
+    private void SetPointerValue(MouseEventArgs e)
+    {
+        var track=slider.Template.FindName("PART_Track",slider) as Track;
+        if(track==null || track.Thumb==null) return;
+        double inset=track.Thumb.ActualWidth/2;
+        double width=track.ActualWidth-inset*2;
+        if(width>0) slider.Value=Math.Max(0,Math.Min(1,(e.GetPosition(track).X-inset)/width));
+    }
+
+    private async void Finish(object sender,MouseButtonEventArgs e)
+    {
+        if(!Dragging) return;
+        SetPointerValue(e);
+        double target=slider.Value*duration();
+        Cancel();
+        e.Handled=true;
+        await seek(target);
+    }
+
+    private async void KeyboardSeek(object sender,KeyEventArgs e)
+    {
+        double length=duration();
+        if(!slider.IsEnabled || Dragging || length<=0) return;
+        double target=slider.Value*length;
+        switch(e.Key)
+        {
+            case Key.Left: case Key.Down: target-=1; break;
+            case Key.Right: case Key.Up: target+=1; break;
+            case Key.PageDown: target-=5; break;
+            case Key.PageUp: target+=5; break;
+            case Key.Home: target=0; break;
+            case Key.End: target=length; break;
+            default: return;
+        }
+        e.Handled=true;
+        if(!e.IsRepeat) await seek(Math.Max(0,Math.Min(length,target)));
     }
 }

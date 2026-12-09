@@ -14,6 +14,113 @@ internal sealed class MediaFrame
     internal string Title = "", Artist = "", Album = "";
     internal bool Playing, Play, Previous, Next, Seek, HasPosition;
     internal double Position, Duration, Start;
+    internal DateTimeOffset TimelineUpdated;
+}
+
+internal sealed class PlaybackClock
+{
+    private double position, anchoredAt, rate=1;
+    private double seekSentAt, seekDeadline;
+    private double correctionAt=-1, correctionError;
+    private DateTimeOffset seekBaseline, lastTimeline;
+    private bool waitingForSeek;
+
+    internal double Position(MediaFrame frame, double now)
+    {
+        if(frame==null) return 0;
+        return Clamp(frame,position+(frame.Playing?(now-anchoredAt)*rate:0));
+    }
+
+    internal void Seek(MediaFrame frame,double target,double sentAt,double now)
+    {
+        position=Clamp(frame,target);
+        anchoredAt=now;
+        rate=1;
+        seekSentAt=sentAt;
+        seekDeadline=now+2.5;
+        seekBaseline=frame.TimelineUpdated;
+        waitingForSeek=true;
+        correctionAt=-1;
+    }
+
+    internal bool Update(MediaFrame previous,MediaFrame next,bool sameTrack,double now)
+    {
+        double predicted=Position(previous,now);
+        double nextPosition=next==null?0:next.Position;
+        double nextRate=1;
+        bool jumped=false;
+        if(!sameTrack || next==null)
+        {
+            waitingForSeek=false;
+            correctionAt=-1;
+            lastTimeline=DateTimeOffset.MinValue;
+        }
+        else
+        {
+            bool hasClockSample=next.HasPosition && (next.TimelineUpdated>DateTimeOffset.MinValue ||
+                !previous.HasPosition || next.Position!=previous.Position);
+            bool fresh=hasClockSample && (next.TimelineUpdated==DateTimeOffset.MinValue ||
+                next.TimelineUpdated>lastTimeline);
+            double error=nextPosition-predicted;
+            if(waitingForSeek)
+            {
+                bool confirmed=fresh && (next.TimelineUpdated==DateTimeOffset.MinValue || next.TimelineUpdated>seekBaseline) &&
+                    Math.Abs(error)<=Math.Max(.65,now-seekSentAt+.35);
+                if(confirmed || now>=seekDeadline)
+                {
+                    waitingForSeek=false;
+                    fresh=next.HasPosition;
+                }
+                else fresh=false;
+            }
+            if(waitingForSeek || !hasClockSample)
+            {
+                correctionAt=-1;
+                nextPosition=predicted;
+            }
+            else if(next.Playing)
+            {
+                // Hold large corrections until successive polls agree. A stale report on
+                // resume must not move playback back to the previous paused position.
+                if(!previous.Playing) correctionAt=-1;
+                bool large=Math.Abs(error)>=.65;
+                if(!large) correctionAt=-1;
+                else if(correctionAt<0 || Math.Abs(error-correctionError)>.50)
+                {
+                    correctionAt=now;
+                    correctionError=error;
+                }
+                bool confirmedCorrection=large && now-correctionAt>=.65;
+                if(confirmedCorrection && Math.Abs(error)>=3)
+                {
+                    correctionAt=-1;
+                    jumped=true;
+                }
+                else
+                {
+                    nextPosition=predicted;
+                    if((!large || confirmedCorrection) && Math.Abs(error)>.06)
+                        nextRate=1+Math.Max(-.24,Math.Min(.24,error*.55));
+                }
+            }
+            else
+            {
+                correctionAt=-1;
+                if(!fresh) nextPosition=predicted;
+            }
+        }
+        if(next!=null && next.HasPosition && next.TimelineUpdated>lastTimeline)
+            lastTimeline=next.TimelineUpdated;
+        position=next==null?0:Clamp(next,nextPosition);
+        anchoredAt=now;
+        rate=nextRate;
+        return jumped;
+    }
+
+    private static double Clamp(MediaFrame frame,double value)
+    {
+        return Math.Max(0,frame.Duration>0?Math.Min(frame.Duration,value):value);
+    }
 }
 
 internal sealed class MediaBridge
@@ -104,6 +211,7 @@ internal sealed class MediaBridge
                 frame.Duration = Math.Max(0, ((TimeSpan)timeline.EndTime).TotalSeconds - frame.Start);
                 var position = ((TimeSpan)timeline.Position).TotalSeconds - frame.Start;
                 var updated=(DateTimeOffset)timeline.LastUpdatedTime;
+                frame.TimelineUpdated=updated;
                 frame.HasPosition=frame.Duration>0 || updated>DateTimeOffset.MinValue || position>0;
                 if (playing && updated>DateTimeOffset.MinValue)
                 {

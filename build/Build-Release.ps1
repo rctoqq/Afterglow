@@ -28,8 +28,8 @@ using System.Reflection;
 [assembly: AssemblyProduct("Afterglow Desktop")]
 [assembly: AssemblyCompany("$Publisher")]
 [assembly: AssemblyCopyright("$copyright")]
-[assembly: AssemblyVersion("2.1.7.0")]
-[assembly: AssemblyFileVersion("2.1.7.0")]
+[assembly: AssemblyVersion("2.1.21.0")]
+[assembly: AssemblyFileVersion("2.1.21.0")]
 internal static class ReleaseInfo {
  internal const string Copyright = "$copyright";
  internal const string UpdateUrl = "$UpdateUrl";

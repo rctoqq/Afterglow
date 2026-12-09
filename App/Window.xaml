@@ -31,11 +31,12 @@
     <Style TargetType="TextBlock"><Setter Property="Foreground" Value="#FFF4F6"/></Style>
     <Style TargetType="Button">
       <Setter Property="Background" Value="#474B3261"/><Setter Property="Foreground" Value="#FFF4F6"/>
+      <Setter Property="BorderBrush" Value="#654357"/>
       <Setter Property="Padding" Value="13,7"/><Setter Property="Margin" Value="3"/>
       <Setter Property="FontSize" Value="14"/><Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-        <Border x:Name="ButtonSurface" Background="{TemplateBinding Background}" BorderBrush="#654357" BorderThickness="1"
+        <Border x:Name="ButtonSurface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
                 CornerRadius="15" Padding="{TemplateBinding Padding}">
           <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
@@ -67,6 +68,42 @@
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
+    <Style x:Key="SettingsSwitch" TargetType="CheckBox">
+      <Setter Property="Foreground" Value="#FFF4F6"/>
+      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Grid Background="Transparent" MinHeight="37" Margin="0,1">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/><ColumnDefinition Width="48"/>
+              </Grid.ColumnDefinitions>
+              <ContentPresenter VerticalAlignment="Center" Margin="0,0,10,0"/>
+              <Border x:Name="SwitchTrack" Grid.Column="1" Height="25" VerticalAlignment="Center"
+                      BorderBrush="#786C88" BorderThickness="1" Background="#322943" CornerRadius="13">
+                <Ellipse x:Name="SwitchKnob" Width="15" Height="15" Fill="#C4B6D4" HorizontalAlignment="Left" Margin="4,0"/>
+              </Border>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="SwitchTrack" Property="Background" Value="#9365CD"/>
+                <Setter TargetName="SwitchTrack" Property="BorderBrush" Value="#C197F4"/>
+                <Setter TargetName="SwitchKnob" Property="Fill" Value="#FFF4FF"/>
+                <Setter TargetName="SwitchKnob" Property="HorizontalAlignment" Value="Right"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="SwitchTrack" Property="BorderBrush" Value="#FFF4FF"/>
+                <Setter TargetName="SwitchTrack" Property="BorderThickness" Value="2"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value=".45"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style x:Key="SeekSegment" TargetType="RepeatButton">
       <Setter Property="Focusable" Value="False"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton">
@@ -81,7 +118,8 @@
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
         <Grid Background="Transparent">
           <Border Height="4" Margin="6,0" VerticalAlignment="Center" CornerRadius="2" Background="{TemplateBinding Background}"/>
-          <Track x:Name="PART_Track">
+          <Track x:Name="PART_Track" Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}"
+                 Value="{Binding Value, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
             <Track.DecreaseRepeatButton>
               <RepeatButton Style="{StaticResource SeekSegment}" Command="Slider.DecreaseLarge"
                             Background="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Slider}}"/>
@@ -283,8 +321,8 @@
             <TextBlock x:Name="Elapsed" Text="--:--" Foreground="#E9C7DA" FontSize="12" Typography.NumeralAlignment="Tabular"
                        VerticalAlignment="Center" Margin="0,0,8,0" HorizontalAlignment="Right"/>
             <Slider Grid.Column="1" x:Name="Progress" Style="{StaticResource PlaybackSlider}" Height="22"
-                    IsEnabled="False" IsMoveToPointEnabled="True" AutomationProperties.Name="Playback position"
-                    Minimum="0" Maximum="1" SmallChange=".01" LargeChange=".05" ToolTipService.ShowOnDisabled="True"/>
+                    IsEnabled="False" AutomationProperties.Name="Playback position"
+                    Minimum="0" Maximum="1"/>
             <TextBlock Grid.Column="2" x:Name="Duration" Text="--:--" Foreground="#E9C7DA" FontSize="12" Typography.NumeralAlignment="Tabular"
                        HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0"/>
           </Grid>

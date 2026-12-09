@@ -1,9 +1,9 @@
-AFTERGLOW DESKTOP 2.1.7 — USER GUIDE
+AFTERGLOW DESKTOP 2.1.21
 
-1. Run the official Afterglow-Setup.exe. Windows 10/11 and .NET Framework 4.8 or later required.
-2. Launch Afterglow from Start. Your existing local settings and lyrics are retained.
+1. Close older Afterglow windows. Run Afterglow-Setup.exe to install or update.
+2. Launch Afterglow from the Start menu.
 3. Start playback in the Windows Spotify app. You can use Spotify Free.
-4. Open Settings in Afterglow and click Preview on desktop. This
+4. Open Settings in Afterglow and click Save & preview desktop. This
    shows your desktop and plays a 12-second sample, even without Spotify.
    Show lyrics on the desktop keeps the overlay on for timed lyrics.
    Keep Afterglow running while listening.
@@ -14,13 +14,18 @@ DESKTOP OPTIONS
 - Full line crossfade: the current line fades in and out.
 - Random trail: timed words appear in random spots with a short line from
   the previous word. Its full-screen background is opaque and uses blurred
-  album art. Previous word fade has Current (the original timing) and Slow
-  (1.2 seconds).
+  album art. Slow fades each previous word over 1.65 seconds by default.
+  Choose Fast for a shorter trail.
+- Fisheye: the previous and next lines sit above and below a magnified
+  curved center line over the album artwork background used by Random Trail.
+  The current word turns white as its cue arrives.
+- Desktop sizing in Settings > Desktop adjusts the lyric overlay and
+  the album cover in the desktop track card independently.
 - Transition speed, album-derived glass tint, and center/lower-center placement
   for the other modes.
 
 The desktop shows moving blurred album art and a small glass card with the
-song name and cover. There are no playback controls in the desktop scene.
+song name and cover. Hover over the card to reveal its playback controls.
 
 The default click-through overlay appears on your primary monitor when
 the desktop is active. Random trail uses an opaque background even in the
@@ -40,13 +45,23 @@ priority. Line-only timestamps are used to estimate word timing. Untimed
 lyrics remain available in the player. Existing imports are read from the
 same local Lyrics folder used by earlier builds.
 
-Playback and desktop attachment depend on Windows media and Explorer versions. No compiler is required for end users.
+Requires Windows 10 or 11 and .NET Framework 4.8 or later. No compiler is required.
 
-DESKTOP SYNC
+LYRICS SYNC
 Find Lyrics sync in Settings > Lyrics & sync. New settings default to
 180 ms earlier. Move the slider right when words are late or left when early.
 It applies to both the main player and the desktop. Word timing can still be
 approximate when the lyric provider supplies only line timestamps.
+The Main player section has its own extra offset. Click a timed word to seek
+using that offset. Random Trail checks lyric cues on each WPF rendering frame and shows new words
+at full opacity. The trails and LED request high-refresh animation on
+supported displays. Actual frame rates depend on Windows and the display. Use its extra
+offset in Settings > Lyrics & sync if that mode still needs an adjustment.
+For a song that is consistently early or late in Random Trail, hold Shift
+and click a word in the main lyrics when you hear it. Afterglow remembers
+the correction for that song. Clear it in Settings > Lyrics & sync.
+For exact word cues, import an enhanced LRC with individual word timestamps.
+A music note stays in the main lyric list as a row for each instrumental gap.
 Parenthesized and square-bracketed asides are hidden on the desktop.
 
 DESKTOP TRACK CARD
@@ -61,8 +76,20 @@ WHAT'S NEW
   The desktop setting is independent.
 - Random trail avoids visible words, including the ones still fading.
 - Scroll the complete lyrics with the wheel or scrollbar. Select Follow to
-  return to the current line. Clicking a lyric still seeks to it.
-- Settings > Appearance offers six LED effects, including Snake chase,
-  plus album colors, cycling Spectrum, presets and a custom hex color.
-  Set animation speed and brightness independently.
-- Settings > Updates opens the official release page if configured. Download the official signed installer and verify its publisher before installing.
+  return to the current line. Click an individual timed word to seek to its
+  timestamp. For line-synced lyrics, the time within the line is estimated.
+- Click or drag the progress bar to seek. With the slider focused, use the
+  arrow keys for one-second jumps and Page Up or Page Down for five seconds.
+- Settings > LED & glass offers six LED effects with a live preview.
+  Choose Custom, enter a hex color or select Pick color, then click Apply.
+
+DISCORD RICH PRESENCE
+1. In https://discord.com/developers/applications create an application named
+   Afterglow. In Rich Presence > Art Assets, upload Discord-Afterglow.png
+   from the installed application folder as an asset named afterglow.
+2. Copy Application ID from General Information. In Afterglow, open
+   Settings > Discord, paste the ID and click Apply.
+3. Keep the Discord desktop app open with activity sharing enabled.
+   Discord displays Afterglow, its icon, and the track title and artist.
+   Afterglow clears the activity when Spotify pauses or disconnects.
+   To disable sharing, clear the Application ID and click Apply.

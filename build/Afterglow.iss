@@ -4,7 +4,7 @@
 [Setup]
 AppId=Afterglow.Desktop.Independent
 AppName=Afterglow
-AppVersion=2.1.7
+AppVersion=2.1.21
 AppPublisher={#Publisher}
 DefaultDirName={localappdata}\Programs\Afterglow
 DefaultGroupName=Afterglow
@@ -26,6 +26,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 Source: "..\build-output\payload\Afterglow.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build-output\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\USER-GUIDE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\Discord-Afterglow.png"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{group}\Afterglow"; Filename: "{app}\Afterglow.exe"
 Name: "{autodesktop}\Afterglow"; Filename: "{app}\Afterglow.exe"; Tasks: desktopicon

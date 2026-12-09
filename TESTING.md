@@ -16,12 +16,15 @@
 - [ ] LRCLIB synced/untimed lyrics and imported LRC, word timestamps, estimated word timing, offset and clicking a lyric to seek.
 - [ ] Main lyrics show/hide, follow/manual scroll, cover-only view, dock and fullscreen.
 - [ ] Preview desktop, overlay click-through and behind-icons mode, primary monitor, desktop visibility, Explorer restart; ensure wallpaper remains intact.
-- [ ] Four lyric animation modes including random trail, both fade modes, tint, transition speed and positions.
+- [ ] Five lyric animation modes including Fisheye and random trail, both fade modes, tint, transition speed and positions.
 - [ ] Six LED effects including Snake chase, palette, Spectrum, custom color, speed and intensity.
 - [ ] Desktop card controls, seeking, dragging and persisted location.
 - [ ] Version dialog ownership notice, installer publisher and EULA; Updates opens only configured official HTTPS link or shows unconfigured notice.
 - [ ] Signatures verify, public package contains no raw source, mapping file, build scripts or private keys.
 - [ ] Test performance during extended playback and clean shutdown. Review external-service terms and content permissions before release.
 
-## Static checks completed during preparation
-Original Desktop.cs, DesktopCard.cs, Media.cs, Window.xaml, ICO and manifest are byte-identical to uploaded ZIP. XML parses; all literal UI<T>(name) references resolve to names in original XAML; embedded resource names match build script; original personal download URL removed. No actual executable or installer has been built in this environment. These checks are not evidence of runtime compatibility.
+- [ ] Fisheye animation, color settings and synchronization.
+- [ ] Discord Rich Presence connection, track changes, pause and clearing activity.
+
+## Static checks
+Windows compilation and runtime tests pending for 2.1.21.

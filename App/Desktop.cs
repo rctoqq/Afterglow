@@ -23,8 +23,17 @@ public sealed class DesktopOptions
     public int Tint { get; set; }
     public int Position { get; set; }
     public bool BehindIcons { get; set; }
-    public bool SlowPreviousWordFade { get; set; }
+    public int FisheyeHighlight { get; set; }
+    public int FisheyeCenter { get; set; }
+    public int FisheyeNeighbors { get; set; }
+    public int LyricsSize { get; set; }
+    public int CoverSize { get; set; }
+    public bool FastTrailFade { get; set; }
+    public Dictionary<string,int> TrackOffsets { get; set; }
     public int SyncLeadMs { get; set; }
+    public string DiscordApplicationId { get; set; }
+    public int RandomTrailLeadMs { get; set; }
+    public int MainLyricLeadMs { get; set; }
     public bool HasCardPosition { get; set; }
     public double CardLeft { get; set; }
     public double CardTop { get; set; }
@@ -35,7 +44,7 @@ public sealed class DesktopOptions
     public int LedPalette { get; set; }
     public int LedMotionSpeed { get; set; }
     public string LedCustomColor { get; set; }
-    public DesktopOptions() { Speed=160; Tint=16; SyncLeadMs=180; LedEdgeEnabled=true; LedEdgeIntensity=68; LedMotionSpeed=55; LedPalette=1; LedCustomColor="#BC70FF"; }
+    public DesktopOptions() { Speed=160; FisheyeCenter=1; LyricsSize=100; CoverSize=52; Tint=16; SyncLeadMs=180; LedEdgeEnabled=true; LedEdgeIntensity=68; LedMotionSpeed=55; LedPalette=1; LedCustomColor="#BC70FF"; }
 }
 
 internal sealed class DesktopLyrics : IDisposable
@@ -45,6 +54,8 @@ internal sealed class DesktopLyrics : IDisposable
     private readonly Grid canvas;
     private readonly Grid scene;
     private readonly Grid words;
+    internal readonly Fisheye Lens=new Fisheye();
+    private readonly TextBlock instrumentalNote;
     private readonly TextBlock[] layers;
     private readonly TextBlock[] fadingWords = new TextBlock[16];
     private int fadingCursor;
@@ -73,7 +84,8 @@ internal sealed class DesktopLyrics : IDisposable
     private readonly Stopwatch visibilityClock=Stopwatch.StartNew();
     private long nextVisibilityCheck;
     private IntPtr handle, wallpaper;
-    private string lastText, lastCue;
+    private string lastText;
+    private int lastCueLine=-1, lastCueWord=-1;
     private int shown;
     private Color accent = Color.FromRgb(155,114,185);
     internal string Mode { get { return attached ? "Behind desktop icons" : visible ? "Desktop overlay visible" : "Desktop overlay waiting for the desktop"; } }
@@ -114,14 +126,7 @@ internal sealed class DesktopLyrics : IDisposable
         liquidLight=new Rectangle();
         scene.Children.Add(liquidLight);
         ledEdge=new Grid { IsHitTestVisible=false,Margin=new Thickness(11) };
-        ledStrokes=new Rectangle[3];
-        for(int i=0;i<ledStrokes.Length;i++)
-        {
-            var stroke=new Rectangle { RadiusX=21,RadiusY=21,StrokeThickness=i==0?9:i==1?4:1.7 };
-            if(i<2) stroke.Effect=new BlurEffect { Radius=i==0?18:5,RenderingBias=RenderingBias.Performance };
-            ledStrokes[i]=stroke;
-            ledEdge.Children.Add(stroke);
-        }
+        ledStrokes=CreateLedStrokes(ledEdge);
         canvas.Children.Add(ledEdge);
         var pathCanvas=new Canvas { IsHitTestVisible=false };
         canvas.Children.Add(pathCanvas);
@@ -143,6 +148,11 @@ internal sealed class DesktopLyrics : IDisposable
             words.Children.Add(layer);
         }
         canvas.Children.Add(words);
+        canvas.Children.Add(Lens);
+        instrumentalNote=new TextBlock { Text=Lyrics.MusicNote,FontFamily=new FontFamily("Segoe UI Symbol"),
+            Foreground=Brushes.White,FontSize=85,Visibility=Visibility.Collapsed,IsHitTestVisible=false,
+            HorizontalAlignment=HorizontalAlignment.Center };
+        canvas.Children.Add(instrumentalNote);
         card=new DesktopCard(options,pixels,command,savePosition);
         window=new Window { WindowStartupLocation=WindowStartupLocation.Manual, WindowStyle=WindowStyle.None,
             AllowsTransparency=true, ResizeMode=ResizeMode.NoResize, ShowActivated=false, ShowInTaskbar=false,
@@ -167,8 +177,6 @@ internal sealed class DesktopLyrics : IDisposable
         {
             activeStyle=options.Style;
             ResetTrail();
-            lastText=null;
-            lastCue=null;
             foreach(var layer in layers)
             {
                 layer.Text="";
@@ -176,18 +184,28 @@ internal sealed class DesktopLyrics : IDisposable
             }
         }
         bool randomStyle=options.Style==3;
-        bool slowFade=randomStyle && options.SlowPreviousWordFade;
+        bool slowFade=randomStyle && !options.FastTrailFade;
+        Lens.ApplyColors(Fisheye.TextColor(options.FisheyeHighlight,color),
+            Fisheye.TextColor(options.FisheyeCenter,color),Fisheye.TextColor(options.FisheyeNeighbors,color));
+        Lens.VerticalAlignment=options.Position==1?VerticalAlignment.Bottom:VerticalAlignment.Center;
+        double lyricScale=options.LyricsSize/100.0;
+        Lens.Height=Math.Min(window.Height-48,window.Height*.80*lyricScale);
+        Lens.Width=Math.Min(window.Width-60,window.Width*.92*lyricScale);
+        instrumentalNote.FontSize=85*lyricScale;
         if(slowFadeActive!=slowFade)
         {
             slowFadeActive=slowFade;
             ClearFadingWords();
         }
         UpdateSceneOpacity();
+        instrumentalNote.VerticalAlignment=!randomStyle && options.Position==1?VerticalAlignment.Bottom:VerticalAlignment.Center;
+        instrumentalNote.Margin=instrumentalNote.VerticalAlignment==VerticalAlignment.Bottom?new Thickness(0,0,0,125):new Thickness(0);
+        instrumentalNote.Effect=new DropShadowEffect { Color=color,ShadowDepth=0,BlurRadius=24,Opacity=.72 };
         words.VerticalAlignment=randomStyle ? VerticalAlignment.Stretch : options.Position==1 ? VerticalAlignment.Bottom : VerticalAlignment.Center;
         words.Margin=randomStyle ? new Thickness(0) : new Thickness(70,50,70,options.Position==1 ? 125 : 50);
         foreach(var layer in layers)
         {
-            layer.FontSize=options.Style==2 ? 65 : randomStyle ? 66 : 83;
+            layer.FontSize=(options.Style==2 ? 65 : randomStyle ? 66 : 83)*lyricScale;
             layer.Effect=new DropShadowEffect { Color=color,ShadowDepth=0,BlurRadius=30,Opacity=.86 };
         }
         card.ApplyAppearance(accent,glassArtwork);
@@ -201,7 +219,10 @@ internal sealed class DesktopLyrics : IDisposable
     internal static bool TryLedColor(string input,out Color color)
     {
         color=Colors.White;
-        string value=(input??"").Trim().TrimStart('#');
+        string value=(input??"").Trim();
+        if(value.StartsWith("#",StringComparison.Ordinal)) value=value.Substring(1);
+        if(value.Length==3)
+            value=new string(new[]{value[0],value[0],value[1],value[1],value[2],value[2]});
         uint rgb;
         if(value.Length!=6 || !uint.TryParse(value,System.Globalization.NumberStyles.HexNumber,
             System.Globalization.CultureInfo.InvariantCulture,out rgb)) return false;
@@ -234,64 +255,94 @@ internal sealed class DesktopLyrics : IDisposable
             default: return null;
         }
     }
+    internal static Rectangle[] CreateLedStrokes(Grid edge)
+    {
+        var strokes=new Rectangle[4];
+        for(int i=0;i<strokes.Length;i++)
+        {
+            var stroke=new Rectangle { RadiusX=21,RadiusY=21,StrokeThickness=i==0?15:i==1?8:i==2?4:1.7 };
+            strokes[i]=stroke;
+            edge.Children.Add(stroke);
+        }
+        return strokes;
+    }
+
     private void UpdateLedEdge()
     {
-        ledEdge.Visibility=options.LedEdgeEnabled?Visibility.Visible:Visibility.Collapsed;
-        double brightness=Math.Max(0,Math.Min(100,options.LedEdgeIntensity))/100.0;
-        bool animate=options.LedEdgeEnabled && SystemParameters.ClientAreaAnimation;
-        ledEdge.BeginAnimation(UIElement.OpacityProperty,null);
-        ledEdge.Opacity=brightness;
-        double speed=Math.Max(0,Math.Min(100,options.LedMotionSpeed))/100.0;
-        double seconds=15-12*speed;
         double width=canvas.ActualWidth>0?canvas.ActualWidth:window.Width;
         double height=canvas.ActualHeight>0?canvas.ActualHeight:window.Height;
-        double perimeter=Math.Max(1,2*(width+height-44)-(8-2*Math.PI)*21);
-        var segments=LedSegments(options.LedStyle);
-        Color tint=LedColor(options.LedPalette,accent,options.LedCustomColor);
-        for(int i=0;i<ledStrokes.Length;i++)
+        PaintLedEdge(ledEdge,ledStrokes,width-22,height-22,accent,options.LedEdgeEnabled,
+            options.LedStyle,options.LedPalette,options.LedCustomColor,options.LedEdgeIntensity,options.LedMotionSpeed);
+    }
+
+    internal static void PaintLedEdge(Grid edge,Rectangle[] strokes,double width,double height,Color accent,
+        bool enabled,int style,int palette,string custom,double intensity,double speed)
+    {
+        edge.Visibility=enabled?Visibility.Visible:Visibility.Hidden;
+        double brightness=intensity/100;
+        bool animate=enabled && SystemParameters.ClientAreaAnimation;
+        edge.BeginAnimation(UIElement.OpacityProperty,null);
+        edge.Opacity=brightness;
+        double seconds=15-12*speed/100;
+        var segments=LedSegments(style);
+        Color tint=LedColor(palette,accent,custom);
+        bool isCustom=palette==LedPalettes.Length-1;
+        double[] glow={.075,.16,.42,1};
+        for(int i=0;i<strokes.Length;i++)
         {
-            var stroke=ledStrokes[i];
+            var stroke=strokes[i];
+            double perimeter=Math.Max(1,2*(width+height-2*stroke.StrokeThickness)-(8-2*Math.PI)*stroke.RadiusX);
             stroke.BeginAnimation(Shape.StrokeDashOffsetProperty,null);
             stroke.StrokeDashOffset=0;
             stroke.StrokeDashCap=PenLineCap.Round;
             stroke.StrokeDashArray=segments==null ? new DoubleCollection() :
                 new DoubleCollection(segments.Select(part=>part*perimeter/stroke.StrokeThickness));
-            stroke.Opacity=i==0?.74:i==1?.86:1.0;
-            var rim=new LinearGradientBrush { StartPoint=new Point(0,0),EndPoint=new Point(1,1) };
-            for(int j=0;j<3;j++)
+            stroke.Opacity=glow[i];
+            if(isCustom)
+                stroke.Stroke=new SolidColorBrush(tint);
+            else
             {
-                var alternate=options.LedPalette==2 && j==2?Color.FromRgb(119,101,255):tint;
-                double light=i==2?.32+j*.08:.08+j*.11;
-                var edge=new GradientStop(Lighten(options.LedPalette==1?Spectrum[(j*2)%Spectrum.Length]:alternate,light),j/2.0);
-                rim.GradientStops.Add(edge);
-                if(animate && options.LedPalette==1)
+                var rim=new LinearGradientBrush { StartPoint=new Point(0,0),EndPoint=new Point(1,1) };
+                for(int j=0;j<3;j++)
                 {
-                    var colors=new ColorAnimationUsingKeyFrames { RepeatBehavior=RepeatBehavior.Forever };
-                    for(int k=0;k<=Spectrum.Length;k++)
-                        colors.KeyFrames.Add(new LinearColorKeyFrame(Lighten(Spectrum[(k+j*2)%Spectrum.Length],light),
-                            KeyTime.FromTimeSpan(TimeSpan.FromSeconds(k*(seconds+3)/Spectrum.Length))));
-                    edge.BeginAnimation(GradientStop.ColorProperty,colors);
+                    var alternate=palette==2 && j==2?Color.FromRgb(119,101,255):tint;
+                    double light=i==strokes.Length-1?.32+j*.08:.08+j*.11;
+                    var stop=new GradientStop(Lighten(palette==1?Spectrum[(j*2)%Spectrum.Length]:alternate,light),j/2.0);
+                    rim.GradientStops.Add(stop);
+                    if(animate && palette==1)
+                    {
+                        var colors=new ColorAnimationUsingKeyFrames { RepeatBehavior=RepeatBehavior.Forever };
+                        for(int k=0;k<=Spectrum.Length;k++)
+                            colors.KeyFrames.Add(new LinearColorKeyFrame(Lighten(Spectrum[(k+j*2)%Spectrum.Length],light),
+                                KeyTime.FromTimeSpan(TimeSpan.FromSeconds(k*(seconds+3)/Spectrum.Length))));
+                        stop.BeginAnimation(GradientStop.ColorProperty,HighRefresh(colors));
+                    }
                 }
+                stroke.Stroke=rim;
             }
-            stroke.Stroke=rim;
             if(animate && segments!=null)
                 stroke.BeginAnimation(Shape.StrokeDashOffsetProperty,
-                    new DoubleAnimation(0,-perimeter/stroke.StrokeThickness,TimeSpan.FromSeconds(seconds))
-                    { RepeatBehavior=RepeatBehavior.Forever });
+                    HighRefresh(new DoubleAnimation(0,-perimeter/stroke.StrokeThickness,TimeSpan.FromSeconds(seconds))
+                    { RepeatBehavior=RepeatBehavior.Forever }));
         }
-        if(animate && options.LedStyle==4)
-            ledEdge.BeginAnimation(UIElement.OpacityProperty,new DoubleAnimation(brightness*.29,brightness,TimeSpan.FromSeconds(seconds/4))
-            { AutoReverse=true,RepeatBehavior=RepeatBehavior.Forever,EasingFunction=new SineEase { EasingMode=EasingMode.EaseInOut } });
+        if(animate && style==4)
+            edge.BeginAnimation(UIElement.OpacityProperty,HighRefresh(new DoubleAnimation(brightness*.29,brightness,TimeSpan.FromSeconds(seconds/4))
+            { AutoReverse=true,RepeatBehavior=RepeatBehavior.Forever,EasingFunction=new SineEase { EasingMode=EasingMode.EaseInOut } }));
+    }
+    private static T HighRefresh<T>(T animation) where T:Timeline
+    {
+        Timeline.SetDesiredFrameRate(animation,240);
+        return animation;
     }
     private void UpdateSceneOpacity()
     {
-        scene.Opacity=attached || options.Style==3 ? 1.0 : .43;
+        scene.Opacity=attached || options.Style==3 || options.Style==4 ? 1.0 : .43;
     }
 
     private void UpdateLiquidAppearance()
     {
         byte tint=(byte)Math.Max(0,Math.Min(46,options.Tint)*255/100);
-        byte baseAlpha=options.Style==3 ? (byte)255 :
+        byte baseAlpha=options.Style==3 || options.Style==4 ? (byte)255 :
             sceneArtwork==null ? (byte)Math.Max(55,(int)tint) : (byte)231;
         Color dark=Color.FromArgb(baseAlpha,(byte)(12+accent.R*.15),(byte)(10+accent.G*.15),(byte)(17+accent.B*.15));
         scene.Background=new LinearGradientBrush(dark,Color.FromArgb(baseAlpha,12,10,19),49);
@@ -312,9 +363,8 @@ internal sealed class DesktopLyrics : IDisposable
         if(sceneTrack!=id)
         {
             sceneTrack=id;
+            card.CancelSeek();
             ResetTrail();
-            lastText=null;
-            lastCue=null;
             foreach(var layer in layers) Fade(layer,0,100);
         }
         card.SetTrack(title,artwork);
@@ -334,8 +384,14 @@ internal sealed class DesktopLyrics : IDisposable
         }
         UpdateLiquidAppearance();
     }
+    internal bool CanRenderLyrics { get { return !closed && (visible || attached); } }
     internal void UpdatePlayback(MediaFrame frame,double position,bool busy)
     {
+        if(visibilityClock.ElapsedMilliseconds>=nextVisibilityCheck)
+        {
+            nextVisibilityCheck=visibilityClock.ElapsedMilliseconds+90;
+            UpdateVisibility();
+        }
         card.Update(frame,position,busy);
     }
 
@@ -386,6 +442,8 @@ internal sealed class DesktopLyrics : IDisposable
     }
     internal void ResetTrail()
     {
+        ShowInstrumental(false);
+        Lens.Hide();
         previousWord=null;
         trailCursor=0;
         occupiedWords.Clear();
@@ -394,7 +452,7 @@ internal sealed class DesktopLyrics : IDisposable
             layer.BeginAnimation(UIElement.OpacityProperty,null);
             layer.Opacity=0;
         }
-        lastCue=null;
+        lastCueLine=lastCueWord=-1;
         lastText=null;
         ClearFadingWords();
         foreach(var line in trail) Fade(line,0,120);
@@ -414,10 +472,10 @@ internal sealed class DesktopLyrics : IDisposable
 
     private void FadePreviousWord(TextBlock outgoing)
     {
-        int exit=Math.Max(35,options.Speed*2/3);
+        int exit=options.Style==3?Math.Max(35,Math.Min(75,options.Speed*2/3)):Math.Max(35,options.Speed*2/3);
         if(!slowFadeActive || !SystemParameters.ClientAreaAnimation || outgoing.Opacity<=0 || string.IsNullOrEmpty(outgoing.Text))
         {
-            Fade(outgoing,0,exit);
+            Fade(outgoing,0,exit,options.Style==3);
             return;
         }
 
@@ -440,17 +498,20 @@ internal sealed class DesktopLyrics : IDisposable
         faded.FontSize=outgoing.FontSize;
         faded.FontWeight=outgoing.FontWeight;
         faded.Foreground=outgoing.Foreground;
-        faded.Effect=new DropShadowEffect { Color=accent,ShadowDepth=0,BlurRadius=30,Opacity=.86 };
+        faded.Effect=outgoing.Effect;
         faded.RenderTransform=new TranslateTransform(previousOffset.X,previousOffset.Y);
         faded.BeginAnimation(UIElement.OpacityProperty,null);
-        faded.Opacity=outgoing.Opacity;
+        faded.Opacity=outgoing.Opacity*.76;
         Rect outgoingBounds;
         occupiedWords.Remove(faded);
         if(occupiedWords.TryGetValue(outgoing,out outgoingBounds)) occupiedWords[faded]=outgoingBounds;
         occupiedWords.Remove(outgoing);
         outgoing.BeginAnimation(UIElement.OpacityProperty,null);
         outgoing.Opacity=0;
-        Fade(faded,0,1200);
+        var dissolve=new DoubleAnimation(faded.Opacity,0,TimeSpan.FromMilliseconds(1650))
+            { FillBehavior=FillBehavior.Stop };
+        faded.Opacity=0;
+        faded.BeginAnimation(UIElement.OpacityProperty,HighRefresh(dissolve));
     }
 
     private Rect ChooseWordPosition(TextBlock word)
@@ -510,27 +571,29 @@ internal sealed class DesktopLyrics : IDisposable
             return;
         }
         int draw=Math.Max(75,Math.Min(260,options.Speed));
-        line.BeginAnimation(Line.X2Property,new DoubleAnimation(start.X,end.X,TimeSpan.FromMilliseconds(draw))
-            { FillBehavior=FillBehavior.Stop,EasingFunction=new QuadraticEase { EasingMode=EasingMode.EaseOut } });
-        line.BeginAnimation(Line.Y2Property,new DoubleAnimation(start.Y,end.Y,TimeSpan.FromMilliseconds(draw))
-            { FillBehavior=FillBehavior.Stop,EasingFunction=new QuadraticEase { EasingMode=EasingMode.EaseOut } });
+        line.BeginAnimation(Line.X2Property,HighRefresh(new DoubleAnimation(start.X,end.X,TimeSpan.FromMilliseconds(draw))
+            { FillBehavior=FillBehavior.Stop,EasingFunction=new QuadraticEase { EasingMode=EasingMode.EaseOut } }));
+        line.BeginAnimation(Line.Y2Property,HighRefresh(new DoubleAnimation(start.Y,end.Y,TimeSpan.FromMilliseconds(draw))
+            { FillBehavior=FillBehavior.Stop,EasingFunction=new QuadraticEase { EasingMode=EasingMode.EaseOut } }));
         var fade=new DoubleAnimationUsingKeyFrames { FillBehavior=FillBehavior.Stop };
         fade.KeyFrames.Add(new LinearDoubleKeyFrame(.78,KeyTime.FromTimeSpan(TimeSpan.Zero)));
         fade.KeyFrames.Add(new LinearDoubleKeyFrame(.62,KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(draw+120))));
         fade.KeyFrames.Add(new LinearDoubleKeyFrame(0,KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(draw+770))));
         line.Opacity=0;
-        line.BeginAnimation(UIElement.OpacityProperty,fade);
+        line.BeginAnimation(UIElement.OpacityProperty,HighRefresh(fade));
     }
-    internal void ShowText(string text,string cue=null)
+    internal void ShowInstrumental(bool show)
     {
-        if (closed) return;
-        if (visibilityClock.ElapsedMilliseconds>=nextVisibilityCheck)
-        {
-            nextVisibilityCheck=visibilityClock.ElapsedMilliseconds+125;
-            UpdateVisibility();
-        }
-        if (lastText==text && lastCue==cue) return;
-        lastText=text; lastCue=cue;
+        var visibility=show && CanRenderLyrics?Visibility.Visible:Visibility.Collapsed;
+        if(instrumentalNote.Visibility==visibility) return;
+        instrumentalNote.Visibility=visibility;
+        if(show) previousWord=null;
+    }
+    internal void ShowText(string text,int cueLine,int cueWord)
+    {
+        if (!CanRenderLyrics) return;
+        if (lastText==text && lastCueLine==cueLine && lastCueWord==cueWord) return;
+        lastText=text; lastCueLine=cueLine; lastCueWord=cueWord;
         var outgoing=layers[shown];
         FadePreviousWord(outgoing);
         if (string.IsNullOrEmpty(text))
@@ -568,10 +631,21 @@ internal sealed class DesktopLyrics : IDisposable
             slide.EasingFunction=new CubicEase { EasingMode=EasingMode.EaseOut };
             offset.BeginAnimation(TranslateTransform.YProperty,slide);
         }
-        if(options.Style==0 || options.Style==3) incoming.Opacity=.65;
-        Fade(incoming,1,options.Speed);
+        if(options.Style==3)
+        {
+            Panel.SetZIndex(outgoing,0);
+            Panel.SetZIndex(incoming,1);
+            incoming.Opacity=1;
+        }
+        else
+        {
+            Panel.SetZIndex(outgoing,0);
+            Panel.SetZIndex(incoming,0);
+            if(options.Style==0) incoming.Opacity=.65;
+            Fade(incoming,1,options.Speed);
+        }
     }
-    internal static void Fade(UIElement element,double opacity,int milliseconds)
+    internal static void Fade(UIElement element,double opacity,int milliseconds,bool highRefresh=false)
     {
         double before=element.Opacity;
         element.BeginAnimation(UIElement.OpacityProperty,null);
@@ -579,7 +653,7 @@ internal sealed class DesktopLyrics : IDisposable
         if (!SystemParameters.ClientAreaAnimation) return;
         var fade=new DoubleAnimation(before,opacity,TimeSpan.FromMilliseconds(milliseconds)) { FillBehavior=FillBehavior.Stop };
         fade.EasingFunction=new QuadraticEase { EasingMode=EasingMode.EaseOut };
-        element.BeginAnimation(UIElement.OpacityProperty,fade);
+        element.BeginAnimation(UIElement.OpacityProperty,highRefresh?HighRefresh(fade):fade);
     }
     private void UpdateVisibility()
     {
@@ -606,6 +680,7 @@ internal sealed class DesktopLyrics : IDisposable
             if(!visible || !nativeVisible) SetWindowPos(handle,new IntPtr(-1),0,0,0,0,0x53);
         }
         else if (window.IsVisible) window.Hide();
+        if(visible && !show) ResetTrail();
         visible=show;
         card.SetDesktopVisible(show);
     }

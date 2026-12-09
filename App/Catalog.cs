@@ -19,7 +19,7 @@ internal sealed class Catalog : IDisposable
     internal Catalog()
     {
         ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-        Http.DefaultRequestHeaders.UserAgent.ParseAdd("AfterglowDesktop/2.1.7" + (string.IsNullOrEmpty(ReleaseInfo.UpdateUrl) ? "" : " (" + ReleaseInfo.UpdateUrl + ")"));
+        Http.DefaultRequestHeaders.UserAgent.ParseAdd("AfterglowDesktop/2.1.21" + (string.IsNullOrEmpty(ReleaseInfo.UpdateUrl) ? "" : " (" + ReleaseInfo.UpdateUrl + ")"));
     }
     internal async Task<object> Get(string url) { return json.DeserializeObject(await Http.GetStringAsync(url)); }
     internal static object Field(object item, string field)
@@ -50,24 +50,39 @@ internal sealed class Catalog : IDisposable
     internal static string Escape(string text) { return Uri.EscapeDataString(text); }
     internal async Task<string> Lyrics(MediaFrame frame)
     {
+        string untimed="";
+        string album=Edition(frame.Album);
         foreach (string query in new[] {
             "track_name=" + Escape(frame.Title) + "&artist_name=" + Escape(frame.Artist),
             "q=" + Escape(frame.Title + " " + Lead(frame.Artist)) })
         {
-            var result = await Get("https://lrclib.net/api/search?" + query);
+            object result;
+            try { result=await Get("https://lrclib.net/api/search?"+query); }
+            catch
+            {
+                if(untimed.Length>0) return untimed;
+                throw;
+            }
             var candidates = Array(result).Where(x => Edition(Text(x,"trackName")) == Edition(frame.Title) &&
                 Normalize(Lead(Text(x,"artistName"))) == Normalize(Lead(frame.Artist))).Select(x =>
                 new { Item=x, Diff=frame.Duration <= 0 ? 0 : Math.Abs(frame.Duration - Convert.ToDouble(Field(x,"duration"),CultureInfo.InvariantCulture)) })
-                .Where(x => x.Diff <= 18).OrderBy(x => x.Diff - (x.Diff <= 5 && Text(x.Item,"syncedLyrics").Length > 0 ? 4 : 0)).ToArray();
+                .Where(x => x.Diff <= 18).OrderBy(x => Math.Round(x.Diff))
+                .ThenByDescending(x=>album.Length>0 && Edition(Text(x.Item,"albumName"))==album).ThenBy(x=>x.Diff);
+            string lineTimed="";
             foreach (var match in candidates)
             {
                 var synced = Text(match.Item,"syncedLyrics");
                 var plain = Text(match.Item,"plainLyrics");
-                if (match.Diff <= 5 && synced.Length > 0) return synced;
-                if (plain.Length > 0) return plain;
+                if (match.Diff <= 5 && synced.Length > 0)
+                {
+                    if(global::Lyrics.HasWordStamps(synced)) return synced;
+                    if(lineTimed.Length==0) lineTimed=synced;
+                }
+                if (untimed.Length==0 && plain.Length>0) untimed=plain;
             }
+            if(lineTimed.Length>0) return lineTimed;
         }
-        return "";
+        return untimed;
     }
     public void Dispose() { Http.Dispose(); }
 }
@@ -199,14 +214,18 @@ internal sealed class LyricLine
 {
     internal string Text;
     internal double At, End;
-    internal bool Exact;
+    internal bool Exact, Instrumental;
     internal readonly List<LyricWord> Words = new List<LyricWord>();
 }
 internal static class Lyrics
 {
+    internal const string MusicNote="\u266B";
+    private static readonly Regex InstrumentalMarker=new Regex(@"^(?:[♪♫♬♩\s]+|\[\s*instrumental\s*\]|\(\s*instrumental\s*\)|instrumental)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private const string Stamp = @"(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?";
     private static readonly Regex Line = new Regex(@"\[" + Stamp + @"\]");
     private static readonly Regex Word = new Regex("<" + Stamp + ">");
+    internal static bool HasWordStamps(string text) { return Word.IsMatch(text); }
     private static double Seconds(Match match)
     {
         var digits = match.Groups[3].Value;
@@ -225,13 +244,16 @@ internal static class Lyrics
         {
             string content = Line.Replace(raw,"");
             string printable = Word.Replace(content,"").Trim();
-            if (printable.Length == 0 || Regex.IsMatch(printable,@"^\[[a-z]+:.*\]$",RegexOptions.IgnoreCase)) continue;
-            plain.Add(new LyricLine { Text=printable, At=-1 });
+            if (Regex.IsMatch(printable,@"^\[[a-z]+:.*\]$",RegexOptions.IgnoreCase)) continue;
             var stamps = Line.Matches(raw);
+            bool instrumental=printable.Length==0 || InstrumentalMarker.IsMatch(printable);
+            if (!instrumental) plain.Add(new LyricLine { Text=printable, At=-1 });
             if (stamps.Count == 0) continue;
             foreach (Match stamp in stamps)
             {
-                var entry = new LyricLine { Text=printable, At=Math.Max(0,Seconds(stamp)-offset) };
+                var entry = new LyricLine { Text=instrumental?MusicNote:printable,
+                    At=Math.Max(0,Seconds(stamp)-offset), Instrumental=instrumental };
+                if(instrumental) { lines.Add(entry); continue; }
                 var marks = Word.Matches(content);
                 if (marks.Count > 0 && !string.IsNullOrWhiteSpace(content.Substring(0,marks[0].Index)))
                     entry.Words.Add(new LyricWord { At=entry.At, Text=content.Substring(0,marks[0].Index) });
@@ -246,15 +268,23 @@ internal static class Lyrics
                     else if (i+1==marks.Count) entry.End=at;
                 }
                 entry.Exact=entry.Words.Count>0;
+                if(entry.Exact) entry.At=Math.Min(entry.At,entry.Words[0].At);
                 lines.Add(entry);
             }
         }
-        if (lines.Count==0) return plain;
-        lines=lines.OrderBy(x=>x.At).ToList();
+        if (lines.Count==0 || (plain.Count>0 && lines.All(x=>x.Instrumental))) return plain;
+        lines=lines.OrderBy(x=>x.At).ThenByDescending(x=>x.Instrumental).ToList();
+        for(int i=lines.Count-1;i>=0;i--)
+        {
+            if(!lines[i].Instrumental) continue;
+            bool sameCue=i+1<lines.Count && lines[i+1].At==lines[i].At;
+            if(sameCue || (i>0 && lines[i-1].Instrumental)) lines.RemoveAt(i);
+        }
         for (int i=0;i<lines.Count;i++)
         {
             var line=lines[i];
             double next=i+1<lines.Count ? lines[i+1].At : Math.Max(duration,line.At+2);
+            if(line.Instrumental) { line.End=next; continue; }
             if (line.Exact)
             {
                 if (line.End<=line.At) line.End=next;

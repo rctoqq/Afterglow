@@ -15,7 +15,7 @@ internal sealed class DesktopCard : IDisposable
     private const double CardWidth = 302;
     private const double ExpandedHeight = 170;
     private readonly DesktopOptions options;
-    private readonly Func<string,double,Task> command;
+    private readonly PlaybackScrubber scrubber;
     private readonly Action savePosition;
     private readonly Window window;
     private readonly Border surface, artwork;
@@ -26,7 +26,7 @@ internal sealed class DesktopCard : IDisposable
     private readonly Slider timeline;
     private readonly Matrix pixelsToDip;
     private Point dragOrigin, start;
-    private bool dragging, seeking, closed;
+    private bool dragging, closed;
     private bool desktopVisible;
     private double length;
     private IntPtr handle;
@@ -36,7 +36,6 @@ internal sealed class DesktopCard : IDisposable
     {
         this.options=options;
         this.pixelsToDip=pixelsToDip;
-        this.command=command;
         this.savePosition=savePosition;
         var content=new StackPanel();
         artwork=new Border { Width=52,Height=52,CornerRadius=new CornerRadius(9),Margin=new Thickness(0,0,12,0) };
@@ -63,7 +62,7 @@ internal sealed class DesktopCard : IDisposable
         rail.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(36) });
         elapsed=TimeText(); duration=TimeText();
         duration.HorizontalAlignment=HorizontalAlignment.Right;
-        timeline=new Slider { Minimum=0,Maximum=1,IsMoveToPointEnabled=true,SmallChange=.02,LargeChange=.10,
+        timeline=new Slider { Minimum=0,Maximum=1,
             Margin=new Thickness(3,0,3,0),VerticalAlignment=VerticalAlignment.Center };
         timeline.Style=Application.Current.MainWindow.TryFindResource("PlaybackSlider") as Style;
         AutomationProperties.SetName(timeline,"Playback position");
@@ -87,19 +86,9 @@ internal sealed class DesktopCard : IDisposable
         previous.Click+=async delegate { await command("previous",0); };
         play.Click+=async delegate { await command("play",0); };
         next.Click+=async delegate { await command("next",0); };
-        timeline.AddHandler(UIElement.PreviewMouseDownEvent,new MouseButtonEventHandler(delegate(object sender,MouseButtonEventArgs e)
-        {
-            if(e.ChangedButton==MouseButton.Left && timeline.IsEnabled) seeking=true;
-        }),true);
-        timeline.AddHandler(UIElement.PreviewMouseUpEvent,new MouseButtonEventHandler(async delegate(object sender,MouseButtonEventArgs e)
-        {
-            if(e.ChangedButton!=MouseButton.Left || !seeking) return;
-            double target=timeline.Value*length;
-            seeking=false; CollapseIfIdle();
-            await command("seek",target);
-        }),true);
-        timeline.LostMouseCapture+=delegate { seeking=false; CollapseIfIdle(); };
-        timeline.ValueChanged+=delegate { if(seeking) elapsed.Text=FormatTime(timeline.Value*length); };
+        scrubber=new PlaybackScrubber(timeline,()=>length,target=>command("seek",target));
+        timeline.LostMouseCapture+=delegate { CollapseIfIdle(); };
+        timeline.ValueChanged+=delegate { if(scrubber.Dragging) elapsed.Text=FormatTime(timeline.Value*length); };
 
         header.MouseLeftButtonDown+=delegate(object sender,MouseButtonEventArgs e)
         {
@@ -189,12 +178,26 @@ internal sealed class DesktopCard : IDisposable
         var area=screen.WorkingArea;
         Point start=pixelsToDip.Transform(new Point(area.Left,area.Top));
         Point end=pixelsToDip.Transform(new Point(area.Right,area.Bottom));
-        window.Left=Math.Max(start.X,Math.Min(point.X,end.X-CardWidth));
-        window.Top=Math.Max(start.Y,Math.Min(point.Y,end.Y-ExpandedHeight));
+        window.Left=Math.Max(start.X,Math.Min(point.X,end.X-window.Width));
+        window.Top=Math.Max(start.Y,Math.Min(point.Y,end.Y-ExpandedHeight-Math.Max(0,options.CoverSize-52)));
     }
 
     internal void ApplyAppearance(Color color,BitmapSource glassArt)
     {
+        double size=options.CoverSize;
+        double width=CardWidth+Math.Max(0,size-52);
+        if(window.Width!=width || artwork.Width!=size)
+        {
+            window.Width=width;
+            artwork.Width=artwork.Height=size;
+            artwork.CornerRadius=new CornerRadius(Math.Min(18,size*.17));
+            header.MinHeight=size;
+            var position=new Point(window.Left,window.Top);
+            var inverse=pixelsToDip;
+            inverse.Invert();
+            var point=inverse.Transform(position);
+            SetPosition(position,System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)point.X,(int)point.Y)));
+        }
         var brush=new LinearGradientBrush(
             Color.FromArgb(209,(byte)(25+color.R*.25),(byte)(21+color.G*.23),(byte)(32+color.B*.23)),
             Color.FromArgb(230,(byte)(13+color.R*.12),(byte)(12+color.G*.12),(byte)(20+color.B*.12)),63);
@@ -219,6 +222,8 @@ internal sealed class DesktopCard : IDisposable
         play.Background=new LinearGradientBrush(Color.FromArgb(157,(byte)(135+color.R*.32),(byte)(114+color.G*.32),(byte)(157+color.B*.32)),
             Color.FromArgb(132,101,67,124),50);
     }
+
+    internal void CancelSeek() { scrubber.Cancel(); }
 
     internal void SetTrack(string text,BitmapSource image)
     {
@@ -256,8 +261,8 @@ internal sealed class DesktopCard : IDisposable
         play.IsEnabled=!busy && canPlay;
         next.IsEnabled=!busy && frame!=null && frame.Next;
         timeline.IsEnabled=!busy && frame!=null && frame.Seek && length>0;
-        if(!seeking) timeline.Value=length>0?Math.Max(0,Math.Min(1,position/length)):0;
-        string currentText=length>0?FormatTime(seeking?timeline.Value*length:position):"--:--";
+        if(!scrubber.Dragging) timeline.Value=length>0?Math.Max(0,Math.Min(1,position/length)):0;
+        string currentText=length>0?FormatTime(scrubber.Dragging?timeline.Value*length:position):"--:--";
         string endText=length>0?FormatTime(length):"--:--";
         if(elapsed.Text!=currentText) elapsed.Text=currentText;
         if(duration.Text!=endText) duration.Text=endText;
@@ -275,7 +280,7 @@ internal sealed class DesktopCard : IDisposable
     }
     private void CollapseIfIdle()
     {
-        if(dragging || seeking || window.IsMouseOver) return;
+        if(dragging || scrubber.Dragging || window.IsMouseOver) return;
         transport.BeginAnimation(UIElement.OpacityProperty,null);
         transport.Opacity=0;
         transport.Visibility=Visibility.Collapsed;
